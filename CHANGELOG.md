@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Arch package.** `packaging/arch/PKGBUILD` builds `devops-utils-git`;
   `scripts/package.sh` builds it from the checkout's committed HEAD (`-si` to
   install). The extras' packages are `optdepends`.
+- **Comment check.** `scripts/check_comments.py` fails when a Python file gains
+  comments beyond `scripts/comment_baseline.json`; it runs in CI and pre-commit.
+  Ruff also bans `click` outside `cli/` and the removed `mcp.server.fastmcp`.
 
 ### Fixed
 

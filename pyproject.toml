@@ -84,10 +84,18 @@ target-version = "py312"
 
 [tool.ruff.lint]
 # Ported from the old .flake8 select (B,C,E,F,W plus bugbear extras)
-select = ["E", "F", "W", "B", "C4", "SIM"]
+select = ["E", "F", "W", "B", "C4", "SIM", "TID251"]
 # Ported from the old .flake8 ignore list
 # W503/B907 were flake8/older-bugbear only and have no Ruff equivalent.
 ignore = ["E203", "E266", "E501", "B905"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"click".msg = "Prompts and output belong in cli/; elsewhere take a callback like ConfirmOverwrite."
+"mcp.server.fastmcp".msg = "Removed in MCP SDK v2; use mcp.server.mcpserver."
+
+[tool.ruff.lint.per-file-ignores]
+"src/devops_utils/cli/**" = ["TID251"]
+"tests/**" = ["TID251"]
 
 # ---------------------------------------------------------------------------
 # Typing (mypy) — ported from .mypy.ini
