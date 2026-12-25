@@ -23,3 +23,12 @@ repos:
     hooks:
       - id: mypy
         additional_dependencies: [types-pyyaml, click]
+
+  - repo: local
+    hooks:
+      - id: check-comments
+        name: no new code comments
+        entry: python scripts/check_comments.py
+        language: python
+        types: [python]
+        pass_filenames: false
