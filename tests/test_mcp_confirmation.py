@@ -1,8 +1,8 @@
 """Tests for the MCP write confirmation gate (human-in-the-loop).
 
-The gate wraps each write tool so a human approves the mutation via MCP
-elicitation before it reaches Azure DevOps. These tests exercise the wrapper with
-a scripted stub ``ctx`` (no live client) and assert the registration split.
+They go through a real MCP client, once per protocol generation: the way a
+server asks the user changed in protocol 2026-07-28, and a stubbed context did
+not notice.
 """
 
 import asyncio
@@ -13,112 +13,134 @@ import pytest
 from devops_utils.agent import tools as agent_tools
 from devops_utils.mcp import server
 
+pytest.importorskip("mcp")
 
-class _Result:
-    """Stand-in for an ElicitationResult (only ``action`` is inspected)."""
-
-    def __init__(self, action: str) -> None:
-        self.action = action
-        self.data = None
-
-
-class _Ctx:
-    """Stub Context whose ``elicit`` is scripted per test."""
-
-    def __init__(self, action: str | None = None, raises: bool = False) -> None:
-        self._action = action
-        self._raises = raises
-        self.elicited: list[str] = []
-
-    async def elicit(self, message, schema):
-        self.elicited.append(message)
-        assert schema is server._confirm_schema()
-        if self._raises:
-            raise RuntimeError("client does not support elicitation")
-        return _Result(self._action)
-
-
-def _spy():
-    """A fake work-item write callable recording its calls."""
-    calls: list[tuple] = []
-
-    def fake_write(work_item_id: int, text: str):
-        calls.append((work_item_id, text))
-        return {"id": work_item_id, "text": text}
-
-    return fake_write, calls
+PROTOCOLS = ("auto", "legacy")
 
 
 def _run(coro):
     return asyncio.run(coro)
 
 
+class _User:
+    """Answers confirmation prompts and remembers them."""
+
+    def __init__(self, action: str) -> None:
+        self.action = action
+        self.prompts: list[str] = []
+
+    async def __call__(self, _context, params):
+        from mcp.types import ElicitResult
+
+        self.prompts.append(params.message)
+        accepted = self.action == "accept"
+        return ElicitResult(action=self.action, content={} if accepted else None)
+
+
+def _call(app, tool, arguments, *, user=None, protocol="auto"):
+    from mcp import Client
+
+    async def call():
+        async with Client(app, elicitation_callback=user, mode=protocol) as client:
+            return await client.call_tool(tool, arguments)
+
+    return _run(call())
+
+
+def _spy_app():
+    """A server whose only tool records its calls."""
+    from mcp.server.mcpserver import MCPServer
+
+    calls: list[tuple] = []
+
+    def fake_write(work_item_id: int, text: str = "default") -> dict:
+        """Pretend to write."""
+        calls.append((work_item_id, text))
+        return {"id": work_item_id, "text": text}
+
+    app = MCPServer("spy")
+    app.tool()(server._confirm_write(fake_write))
+    return app, calls
+
+
 # --------------------------------------------------------------------------- #
 # gate behaviour
 # --------------------------------------------------------------------------- #
-def test_accept_runs_underlying_tool_with_exact_args():
-    fn, calls = _spy()
-    gated = server._confirm_write(fn, object)
-    result = _run(gated(work_item_id=7, text="hi", ctx=_Ctx("accept")))
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+def test_accept_runs_the_tool_once_with_exact_args(protocol):
+    app, calls = _spy_app()
+    user = _User("accept")
+    result = _call(
+        app,
+        "fake_write",
+        {"work_item_id": 7, "text": "hi"},
+        user=user,
+        protocol=protocol,
+    )
     assert calls == [(7, "hi")]
-    assert result == {"id": 7, "text": "hi"}
+    assert result.structured_content["result"] == {"id": 7, "text": "hi"}
+    assert len(user.prompts) == 1
 
 
-def test_accept_passes_positional_args_through():
-    fn, calls = _spy()
-    gated = server._confirm_write(fn, object)
-    _run(gated(7, "hi", ctx=_Ctx("accept")))
-    assert calls == [(7, "hi")]
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+def test_prompt_shows_defaults_the_caller_left_out(protocol):
+    app, calls = _spy_app()
+    user = _User("accept")
+    _call(app, "fake_write", {"work_item_id": 7}, user=user, protocol=protocol)
+    assert "text='default'" in user.prompts[0]
+    assert calls == [(7, "default")]
 
 
+@pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("action", ["decline", "cancel"])
-def test_decline_or_cancel_does_not_run_and_reports_cancelled(action):
-    fn, calls = _spy()
-    gated = server._confirm_write(fn, object)
-    result = _run(gated(work_item_id=7, text="hi", ctx=_Ctx(action)))
+def test_decline_or_cancel_does_not_run_and_reports_cancelled(action, protocol):
+    app, calls = _spy_app()
+    result = _call(
+        app, "fake_write", {"work_item_id": 7}, user=_User(action), protocol=protocol
+    )
     assert calls == []
-    assert result["status"] == "cancelled"
-    assert result["tool"] == "fake_write"
+    assert result.structured_content["result"]["status"] == "cancelled"
+    assert result.structured_content["result"]["tool"] == "fake_write"
 
 
-def test_elicitation_unavailable_with_skip_env_runs(monkeypatch):
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+def test_client_that_cannot_ask_runs_only_with_skip_env(monkeypatch, protocol):
     monkeypatch.setenv("DEVOPS_UTILS_SKIP_CONFIRMATION", "1")
-    fn, calls = _spy()
-    gated = server._confirm_write(fn, object)
-    result = _run(gated(work_item_id=7, text="hi", ctx=_Ctx(raises=True)))
-    assert calls == [(7, "hi")]
-    assert result == {"id": 7, "text": "hi"}
+    app, calls = _spy_app()
+    _call(app, "fake_write", {"work_item_id": 7}, protocol=protocol)
+    assert calls == [(7, "default")]
 
 
-def test_elicitation_unavailable_without_env_blocks(monkeypatch):
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+def test_client_that_cannot_ask_is_blocked_without_env(monkeypatch, protocol):
     monkeypatch.delenv("DEVOPS_UTILS_SKIP_CONFIRMATION", raising=False)
-    fn, calls = _spy()
-    gated = server._confirm_write(fn, object)
-    result = _run(gated(work_item_id=7, text="hi", ctx=_Ctx(raises=True)))
+    app, calls = _spy_app()
+    result = _call(app, "fake_write", {"work_item_id": 7}, protocol=protocol)
     assert calls == []
-    assert result["status"] == "blocked"
-    assert "DEVOPS_UTILS_SKIP_CONFIRMATION" in result["message"]
+    assert result.structured_content["result"]["status"] == "blocked"
+    assert (
+        "DEVOPS_UTILS_SKIP_CONFIRMATION"
+        in result.structured_content["result"]["message"]
+    )
+
+
+def test_skip_env_does_not_silence_a_client_that_can_ask(monkeypatch):
+    monkeypatch.setenv("DEVOPS_UTILS_SKIP_CONFIRMATION", "1")
+    app, calls = _spy_app()
+    _call(app, "fake_write", {"work_item_id": 7}, user=_User("decline"))
+    assert calls == []
 
 
 # --------------------------------------------------------------------------- #
 # signature / schema preservation
 # --------------------------------------------------------------------------- #
-def test_wrapper_preserves_name_and_doc():
-    gated = server._confirm_write(agent_tools.azdo_comment_work_item, object)
+def test_wrapper_preserves_name_doc_and_the_original_function():
+    before = dict(agent_tools.azdo_comment_work_item.__annotations__)
+    gated = server._confirm_write(agent_tools.azdo_comment_work_item)
     assert gated.__name__ == "azdo_comment_work_item"
     assert gated.__doc__ == agent_tools.azdo_comment_work_item.__doc__
-
-
-def test_wrapper_injects_ctx_param_without_disturbing_others():
-    sentinel = type("Ctx", (), {})
-    gated = server._confirm_write(agent_tools.azdo_comment_work_item, sentinel)
-    params = inspect.signature(gated).parameters
-    assert "ctx" in params
-    assert params["ctx"].annotation is sentinel
-    # original params are still present and precede ctx
-    assert "work_item_id" in params and "text" in params
-    # ctx must not leak into the original tool's annotations
-    assert "ctx" not in agent_tools.azdo_comment_work_item.__annotations__
+    assert {"work_item_id", "text"} < set(inspect.signature(gated).parameters)
+    assert agent_tools.azdo_comment_work_item.__annotations__ == before
 
 
 # --------------------------------------------------------------------------- #
@@ -164,31 +186,12 @@ def test_gated_set_is_exactly_all_writers():
     }
 
 
-def test_server_registers_gated_tools_async_with_context_and_clean_schema():
-    pytest.importorskip("mcp")
-    srv = server._build_server()
-    tools = _run(srv.list_tools())
-    by_name = {t.name: t for t in tools}
-
-    # a gated write: async, gets a Context, and 'ctx' is hidden from the schema
-    tool = srv._tool_manager.get_tool("azdo_comment_work_item")
-    assert tool.is_async
-    assert tool.context_kwarg == "ctx"
-    assert "ctx" not in by_name["azdo_comment_work_item"].input_schema["properties"]
-    assert set(by_name["azdo_comment_work_item"].input_schema["properties"]) == {
-        "work_item_id",
-        "text",
-    }
-
-    # a read tool stays a plain sync tool with no injected context
-    read = srv._tool_manager.get_tool("azdo_get_work_item")
-    assert read.context_kwarg is None
-
-    # the previously-ungated non-work-item writes are now gated too
-    for name in ("azdo_tag_build", "azdo_comment_pull_request"):
-        gated = srv._tool_manager.get_tool(name)
-        assert gated.is_async
-        assert gated.context_kwarg == "ctx"
+def test_every_write_tool_keeps_its_own_input_schema():
+    listed = _run(server._build_server().list_tools())
+    by_name = {tool.name: tool for tool in listed}
+    for fn in server.WRITE_TOOLS:
+        properties = by_name[fn.__name__].input_schema["properties"]
+        assert set(properties) == set(inspect.signature(fn).parameters)
 
 
 # --------------------------------------------------------------------------- #
@@ -223,25 +226,76 @@ def _mock_azdo_client(monkeypatch, store: list) -> None:
 def test_apply_plan_blocked_status_survives_list_output_schema(monkeypatch):
     # A list-returning write tool must still be able to return the gate's
     # status mapping instead of failing the server's output validation.
-    pytest.importorskip("mcp")
     monkeypatch.delenv("DEVOPS_UTILS_SKIP_CONFIRMATION", raising=False)
     reqs: list = []
     _mock_azdo_client(monkeypatch, reqs)
-    srv = server._build_server()
-    result = _run(srv.call_tool("azdo_apply_plan", {"plan": _LINKS_ONLY_PLAN}))
+    result = _call(
+        server._build_server(), "azdo_apply_plan", {"plan": _LINKS_ONLY_PLAN}
+    )
     assert not result.is_error
     assert result.structured_content["result"]["status"] == "blocked"
     assert reqs == []
 
 
 def test_apply_plan_links_only_update_through_mcp(monkeypatch):
-    pytest.importorskip("mcp")
     monkeypatch.setenv("DEVOPS_UTILS_SKIP_CONFIRMATION", "1")
     reqs: list = []
     _mock_azdo_client(monkeypatch, reqs)
-    srv = server._build_server()
-    result = _run(srv.call_tool("azdo_apply_plan", {"plan": _LINKS_ONLY_PLAN}))
+    result = _call(
+        server._build_server(), "azdo_apply_plan", {"plan": _LINKS_ONLY_PLAN}
+    )
     assert not result.is_error
     assert [r["status"] for r in result.structured_content["result"]] == ["updated"]
     assert len(reqs) == 1
     assert reqs[0].method == "PATCH"
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+@pytest.mark.parametrize(("action", "sent"), [("accept", ["PATCH"]), ("decline", [])])
+def test_answer_decides_whether_azure_devops_is_changed(
+    monkeypatch, action, sent, protocol
+):
+    monkeypatch.delenv("DEVOPS_UTILS_SKIP_CONFIRMATION", raising=False)
+    reqs: list = []
+    _mock_azdo_client(monkeypatch, reqs)
+    user = _User(action)
+    result = _call(
+        server._build_server(),
+        "azdo_update_work_item",
+        {"work_item_id": 660700, "state": "Active"},
+        user=user,
+        protocol=protocol,
+    )
+    assert not result.is_error
+    assert [request.method for request in reqs] == sent
+    assert len(user.prompts) == 1
+    assert "state='Active'" in user.prompts[0]
+
+
+def test_prompt_lists_every_operation_of_a_plan(monkeypatch):
+    reqs: list = []
+    _mock_azdo_client(monkeypatch, reqs)
+    user = _User("decline")
+    _call(
+        server._build_server(), "azdo_apply_plan", {"plan": _LINKS_ONLY_PLAN}, user=user
+    )
+    assert "work_item:660380" in user.prompts[0]
+    assert reqs == []
+
+
+def test_invalid_plan_is_rejected_without_asking(monkeypatch):
+    reqs: list = []
+    _mock_azdo_client(monkeypatch, reqs)
+    user = _User("accept")
+    result = _call(
+        server._build_server(), "azdo_apply_plan", {"plan": "items: []"}, user=user
+    )
+    assert result.is_error
+    assert user.prompts == []
+    assert reqs == []
+
+
+def test_tools_tell_clients_which_ones_write():
+    tools = _run(server._build_server().list_tools())
+    writers = {tool.name for tool in tools if not tool.annotations.read_only_hint}
+    assert writers == {fn.__name__ for fn in server.WRITE_TOOLS}

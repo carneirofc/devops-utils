@@ -88,8 +88,16 @@ and one confirmation cover the whole batch instead of a prompt per item.
   `link`, `unlink`, `attach`, `build-tag`, `pr-comment`) print the pending
   change and prompt. `--yes`/`-y` skips the prompt, `--dry-run` previews
   without applying, and `DEVOPS_UTILS_SKIP_CONFIRMATION` also skips it.
-- **Python callables** (`devops_utils.agent.tools`) are ungated — the caller
-  drives them directly.
+- **Python callables** (`devops_utils.agent.tools`): a write raises
+  `WriteNotApprovedError` unless it runs inside
+  `approved_writes(approval_for("<tool>", arguments))` from
+  `devops_utils.core.azure_devops.policy` and `devops_utils.agent.approvals`.
+  Show the user `describe_change("<tool>", arguments)` and get a yes first. The
+  Python write snippets in this skill leave that wrapper out.
+
+Never pass `--yes` or set `DEVOPS_UTILS_SKIP_CONFIRMATION` unless the user asked
+for that change to go through unattended. An error saying a write "may have been
+applied" means the outcome is unknown: read the item back before trying again.
 
 ## Surfaces
 

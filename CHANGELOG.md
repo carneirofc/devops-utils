@@ -7,7 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The Azure DevOps client is read-only unless a change was approved.** Any
+  request that is not a known read is refused before it is sent, unless it runs
+  under an approval for that exact change: which work item, build or pull
+  request, and how many creates. `DELETE` and endpoints this package does not
+  use are always refused, and the token is only sent to the configured
+  organization and its search host.
+- Project, repository and type names are quoted as a single URL segment, so a
+  crafted name can no longer reach a different endpoint.
+- `sanitize` also masks Secrets inside a `kind: List` and the copy in the
+  `last-applied-configuration` annotation. Both used to come out unmasked.
+- `sanitize` refuses to overwrite its own input, also with `--force`.
+
 ### Added
+
+- **Digests.** `azdo digest build|pipelines|item|backlog` and the matching
+  `azdo_digest_*` tools answer a whole question in one compact, deterministic
+  result: why a build failed, which pipelines are broken and since when, what a
+  work item is about, and the state of a backlog.
+- MCP tools carry read-only and destructive hints.
 
 - **Arch package.** `packaging/arch/PKGBUILD` builds `devops-utils-git`;
   `scripts/package.sh` builds it from the checkout's committed HEAD (`-si` to
@@ -16,8 +36,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comments beyond `scripts/comment_baseline.json`; it runs in CI and pre-commit.
   Ruff also bans `click` outside `cli/` and the removed `mcp.server.fastmcp`.
 
+### Changed
+
+- **Breaking for Python callers:** the write functions in
+  `devops_utils.agent.tools` and `devops_utils.core.azure_devops` raise
+  `WriteNotApprovedError` outside `approved_writes(...)`. The CLI and MCP server
+  behave as before.
+- Requests reuse one connection pool per process, listings fetch only the fields
+  they return, and independent reads run in parallel, four at a time.
+- Reads honour `Retry-After` and are retried when throttled. Writes are sent
+  once; a write that gets no answer is reported as possibly applied.
+- The bulk-plan review shows descriptions, area and iteration paths, comment
+  text and link notes. The MCP prompt lists every operation of a plan.
+- `azdo` failures print one line instead of a traceback.
+
 ### Fixed
 
+- **MCP writes prompt again on current clients.** Protocol 2026-07-28 removed the
+  channel `ctx.elicit` used, so every write came back `blocked` without asking
+  anyone. The confirmation is now an SDK resolver, which works on old and new
+  clients.
+- Listing more than 200 work items failed because the API takes 200 ids per
+  request; ids are now sent in batches, and items deleted meanwhile are skipped.
+- An expired token could look like an empty result, because the sign-in page was
+  read as data. It is now an error that names the token.
+- Adding tags could drop a tag someone else added at the same moment. The patch
+  now applies only to the revision that was read.
+- A bulk item that was created but failed in a later step was reported without
+  its id, so a re-run created a duplicate. The result now carries the `id` and
+  `partially_applied`.
+- `type`, `tags` and `parent` on a bulk update were previewed but never applied;
+  the review now warns about them.
+- Unquoted dates in a YAML plan crashed `azdo apply`.
 - **Bulk apply: links/comments-only updates work.** A plan item with `id` and
   only `links` and/or `comments` (no field changes) failed with
   `ValueError: nothing to update` in `devops-utils azdo apply` and the

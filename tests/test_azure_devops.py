@@ -32,6 +32,8 @@ from devops_utils.core.azure_devops import (
 
 ORG = "https://dev.azure.com/contoso"
 
+pytestmark = pytest.mark.usefixtures("_writes_approved")
+
 
 def _client(handler, **kwargs):
     return AzureDevOpsClient(

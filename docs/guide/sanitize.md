@@ -53,7 +53,9 @@ metadata:
 ```
 
 The `ConfigMap` passes through untouched — only `kind: Secret` documents are
-masked.
+masked, also when they sit inside a `kind: List`. The copy of the manifest that
+`kubectl apply` stores in the `last-applied-configuration` annotation of a Secret
+is masked too.
 
 ## Use cases
 
@@ -102,7 +104,8 @@ With no `-o`, the output lands next to the input as `manifest.yml__debug__` —
 handy for a quick look, easy to forget about, so prefer an explicit `-o`.
 
 Writing to an existing file prompts for confirmation unless `--force` is given;
-`-o -` never prompts, which is what makes it safe to put in a pipe.
+`-o -` never prompts, which is what makes it safe to put in a pipe. The input
+file itself is never accepted as the output, not even with `--force`.
 
 ## From an agent or the MCP server
 

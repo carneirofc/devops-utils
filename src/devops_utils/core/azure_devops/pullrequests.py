@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from devops_utils.core.azure_devops.client import AzureDevOpsClient
+from devops_utils.core.azure_devops.client import AzureDevOpsClient, segment
 
 # CommentThreadStatus "active" / CommentType "text" as wire integers.
 _THREAD_ACTIVE = 1
@@ -32,7 +32,7 @@ def comment_on_pull_request(
 
     Returns a trimmed ``{thread_id, comment_id, status}`` dict.
     """
-    base = f"{project}/_apis/git/repositories/{repo}/pullRequests/{pull_request_id}"
+    base = f"{segment(project)}/_apis/git/repositories/{segment(repo)}/pullRequests/{pull_request_id}"
     comment = {"parentCommentId": 0, "content": text, "commentType": _COMMENT_TEXT}
 
     if thread_id is None:

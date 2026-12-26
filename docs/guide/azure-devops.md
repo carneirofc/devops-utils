@@ -22,7 +22,8 @@ cookbook.
 **Writes ask before they write.** `create`, `update`, `comment`, `tag`, `link`,
 `unlink`, `attach`, `build-tag`, `pr-comment` and `apply` print a preview of the
 pending change and prompt for confirmation. Add `--yes` to skip the prompt in a
-script, or `--dry-run` to see the preview and stop.
+script, or `--dry-run` to see the preview and stop. Anything not agreed to this
+way is refused before it leaves your machine.
 
 **stdout is data, stderr is conversation.** Previews, prompts and warnings go to
 stderr, so `devops-utils azdo get 42 --full | jq .fields` works even for
@@ -168,8 +169,17 @@ One plan file, one confirmation — see {doc}`bulk-plans`.
 
 ## Diagnosing a failed pipeline
 
-The usual descent: find the run, read its timeline, tail the log of whatever is
-red.
+Start with the digest. It finds the failed steps, their errors, and the log lines
+around each problem:
+
+```bash
+devops-utils azdo digest build --project MyProject --branch main   # newest failure
+devops-utils azdo digest build 1234 --project MyProject
+devops-utils azdo digest pipelines --project MyProject             # what is broken, since when
+```
+
+When that is not enough, descend by hand: find the run, read its timeline, tail
+the log of whatever is red.
 
 ```bash
 # 1. Which pipelines exist?

@@ -13,8 +13,18 @@ from typing import Any
 import click
 
 from devops_utils.agent import tools
+from devops_utils.agent.approvals import approval_for
+from devops_utils.core.azure_devops.client import (
+    AzureDevOpsConnectionError,
+    AzureDevOpsError,
+)
+from devops_utils.core.azure_devops.policy import (
+    RequestRefusedError,
+    approved_writes,
+)
+from devops_utils.core.azure_devops.session import ThrottledError
 from devops_utils.core.azure_devops.workitems import LINK_KINDS
-from devops_utils.core.confirmation import skip_confirmation
+from devops_utils.core.confirmation import SKIP_CONFIRMATION_ENV, skip_confirmation
 from devops_utils.core.select import OUTPUT_MODES, render, select
 
 _YES_OPTION = click.option(
@@ -76,8 +86,28 @@ def _echo(result: Any) -> None:
     click.echo(render(select(result, paths), mode))
 
 
-def _confirm_or_dry_run(preview: dict[str, Any], *, yes: bool, dry_run: bool) -> bool:
-    """Show the pending write; return True if the caller should proceed.
+def _agreed(question: str, *, yes: bool, dry_run: bool) -> bool:
+    """Whether the change just previewed on stderr may be applied."""
+    if dry_run:
+        click.echo("(dry run — not applied)", err=True)
+        return False
+    if yes:
+        return True
+    if skip_confirmation():
+        click.echo(f"(not asking: {SKIP_CONFIRMATION_ENV} is set)", err=True)
+        return True
+    return click.confirm(question, default=False, err=True)
+
+
+def _write(
+    tool: str,
+    *args: Any,
+    preview: dict[str, Any],
+    yes: bool,
+    dry_run: bool,
+    **kwargs: Any,
+) -> None:
+    """Preview one write, and run it under a matching approval once agreed to.
 
     The preview, the dry-run marker, and the prompt all go to **stderr** so
     stdout carries nothing but the command's JSON result — ``azdo create … |
@@ -85,15 +115,30 @@ def _confirm_or_dry_run(preview: dict[str, Any], *, yes: bool, dry_run: bool) ->
     because the write has already happened by then.
     """
     click.echo(f"About to write: {json.dumps(preview, ensure_ascii=False)}", err=True)
-    if dry_run:
-        click.echo("(dry run — not applied)", err=True)
-        return False
-    if yes or skip_confirmation():
-        return True
-    return bool(click.confirm("Apply this change?", default=False, err=True))
+    if not _agreed("Apply this change?", yes=yes, dry_run=dry_run):
+        return
+    with approved_writes(approval_for(tool, preview)):
+        result = getattr(tools, tool)(*args, **kwargs)
+    _echo(result)
 
 
-@click.group("azdo")
+class _AzdoGroup(click.Group):
+    """Report expected failures as one line instead of a traceback."""
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except (
+            AzureDevOpsError,
+            AzureDevOpsConnectionError,
+            RequestRefusedError,
+            ThrottledError,
+            ValueError,
+        ) as exc:
+            raise click.ClickException(str(exc)) from exc
+
+
+@click.group("azdo", cls=_AzdoGroup)
 def azdo() -> None:
     """Interact with Azure DevOps work items and repositories."""
 
@@ -307,8 +352,19 @@ def create(
 ) -> None:
     """Create a work item."""
     fields = _parse_fields(field_pairs)
-    if not _confirm_or_dry_run(
-        {
+    _write(
+        "azdo_create_work_item",
+        project,
+        work_item_type,
+        title,
+        description=description,
+        tags=list(tags) or None,
+        area_path=area_path,
+        iteration_path=iteration_path,
+        assigned_to=assigned_to,
+        parent=parent,
+        fields=fields,
+        preview={
             "action": "create",
             "project": project,
             "type": work_item_type,
@@ -323,21 +379,6 @@ def create(
         },
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(
-        tools.azdo_create_work_item(
-            project,
-            work_item_type,
-            title,
-            description=description,
-            tags=list(tags) or None,
-            area_path=area_path,
-            iteration_path=iteration_path,
-            assigned_to=assigned_to,
-            parent=parent,
-            fields=fields,
-        )
     )
 
 
@@ -349,13 +390,14 @@ def create(
 @_DRY_RUN_OPTION
 def comment(work_item_id: int, text: str, yes: bool, dry_run: bool) -> None:
     """Add a comment to a work item."""
-    if not _confirm_or_dry_run(
-        {"action": "comment", "work_item_id": work_item_id, "text": text},
+    _write(
+        "azdo_comment_work_item",
+        work_item_id,
+        text,
+        preview={"action": "comment", "work_item_id": work_item_id, "text": text},
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(tools.azdo_comment_work_item(work_item_id, text))
+    )
 
 
 @azdo.command("tag")
@@ -375,8 +417,12 @@ def tag(
     work_item_id: int, tags: tuple[str, ...], mode: str, yes: bool, dry_run: bool
 ) -> None:
     """Set tags on a work item."""
-    if not _confirm_or_dry_run(
-        {
+    _write(
+        "azdo_set_work_item_tags",
+        work_item_id,
+        list(tags),
+        mode,
+        preview={
             "action": "tag",
             "work_item_id": work_item_id,
             "tags": list(tags),
@@ -384,9 +430,7 @@ def tag(
         },
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(tools.azdo_set_work_item_tags(work_item_id, list(tags), mode))
+    )
 
 
 @azdo.command("update")
@@ -430,8 +474,17 @@ def update(
             "give at least one of --state/--assigned-to/--title/--description/"
             "--area-path/--iteration-path/--field"
         )
-    if not _confirm_or_dry_run(
-        {
+    _write(
+        "azdo_update_work_item",
+        work_item_id,
+        state=state,
+        assigned_to=assigned_to,
+        title=title,
+        description=description,
+        area_path=area_path,
+        iteration_path=iteration_path,
+        fields=fields,
+        preview={
             "action": "update",
             "work_item_id": work_item_id,
             "state": state,
@@ -444,19 +497,6 @@ def update(
         },
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(
-        tools.azdo_update_work_item(
-            work_item_id,
-            state=state,
-            assigned_to=assigned_to,
-            title=title,
-            description=description,
-            area_path=area_path,
-            iteration_path=iteration_path,
-            fields=fields,
-        )
     )
 
 
@@ -492,8 +532,15 @@ def link(
     dry_run: bool,
 ) -> None:
     """Add a reference (commit, PR, branch, build, work item, or hyperlink)."""
-    if not _confirm_or_dry_run(
-        {
+    _write(
+        "azdo_add_work_item_link",
+        work_item_id,
+        kind,
+        value,
+        project=project,
+        repo=repo,
+        comment=comment,
+        preview={
             "action": "link",
             "work_item_id": work_item_id,
             "kind": kind,
@@ -504,12 +551,6 @@ def link(
         },
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(
-        tools.azdo_add_work_item_link(
-            work_item_id, kind, value, project=project, repo=repo, comment=comment
-        )
     )
 
 
@@ -543,8 +584,14 @@ def unlink(
     dry_run: bool,
 ) -> None:
     """Remove a reference (commit, PR, branch, build, work item, or hyperlink)."""
-    if not _confirm_or_dry_run(
-        {
+    _write(
+        "azdo_remove_work_item_link",
+        work_item_id,
+        kind,
+        value,
+        project=project,
+        repo=repo,
+        preview={
             "action": "unlink",
             "work_item_id": work_item_id,
             "kind": kind,
@@ -554,12 +601,6 @@ def unlink(
         },
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(
-        tools.azdo_remove_work_item_link(
-            work_item_id, kind, value, project=project, repo=repo
-        )
     )
 
 
@@ -701,6 +742,100 @@ def code_search_cmd(
     _echo(tools.azdo_code_search(project, text, repo=repo, branch=branch, top=top))
 
 
+@azdo.group("digest")
+def digest() -> None:
+    """Answer one question in one compact, deterministic result (read-only)."""
+
+
+@digest.command("build")
+@_output_options
+@click.argument("build_id", type=int, required=False)
+@click.option("--project", required=True, help="Team project name or id.")
+@click.option("--definition", type=int, help="Pipeline id, without BUILD_ID.")
+@click.option("--branch", help="Source branch, without BUILD_ID.")
+def digest_build(
+    build_id: int | None, project: str, definition: int | None, branch: str | None
+) -> None:
+    """Explain why a build failed (default: the newest failed build)."""
+    if build_id is not None and (definition is not None or branch):
+        raise click.UsageError("--definition/--branch only apply without BUILD_ID")
+    _echo(
+        tools.azdo_digest_build_failure(
+            project, build_id, definition=definition, branch=branch
+        )
+    )
+
+
+@digest.command("pipelines")
+@_output_options
+@click.option("--project", required=True, help="Team project name or id.")
+@click.option(
+    "--definition", "definitions", multiple=True, type=int, help="Pipeline id."
+)
+@click.option("--branch", help="Source branch.")
+@click.option("--top", default=200, show_default=True, help="Recent runs to examine.")
+def digest_pipelines(
+    project: str, definitions: tuple[int, ...], branch: str | None, top: int
+) -> None:
+    """Summarize pipeline health, broken pipelines first."""
+    _echo(
+        tools.azdo_digest_pipelines(
+            project, definitions=list(definitions) or None, branch=branch, top=top
+        )
+    )
+
+
+@digest.command("item")
+@_output_options
+@click.argument("work_item_id", type=int)
+def digest_item(work_item_id: int) -> None:
+    """Gather a work item's text, hierarchy, and linked commits/PRs/builds."""
+    _echo(tools.azdo_digest_work_item(work_item_id))
+
+
+@digest.command("backlog")
+@_output_options
+@click.option("--project", required=True, help="Team project name or id.")
+@click.option("--state", "states", multiple=True, help="Filter by state (repeatable).")
+@click.option("--type", "types", multiple=True, help="Filter by type (repeatable).")
+@click.option("--assigned-to", help="Filter by assignee.")
+@click.option("--mine", is_flag=True, help="Only items assigned to me.")
+@click.option("--tag", "tags", multiple=True, help="Require a tag (repeatable).")
+@click.option("--parent", type=int, help="Only direct children of this item.")
+@click.option("--area-path", help="Filter by area path (includes sub-areas).")
+@click.option("--iteration-path", help="Filter by iteration path.")
+@click.option("--top", default=500, show_default=True, help="Max items to count.")
+@click.option("--show", default=50, show_default=True, help="Max rows to list.")
+def digest_backlog(
+    project: str,
+    states: tuple[str, ...],
+    types: tuple[str, ...],
+    assigned_to: str | None,
+    mine: bool,
+    tags: tuple[str, ...],
+    parent: int | None,
+    area_path: str | None,
+    iteration_path: str | None,
+    top: int,
+    show: int,
+) -> None:
+    """Count work items by state, type and assignee; list the newest changes."""
+    _echo(
+        tools.azdo_digest_backlog(
+            project,
+            states=list(states) or None,
+            types=list(types) or None,
+            assigned_to=_resolve_assignee(assigned_to, mine),
+            tags=list(tags) or None,
+            parent=parent,
+            area_path=area_path,
+            iteration_path=iteration_path,
+            top=top,
+            show=show,
+        )
+    )
+
+
 @azdo.command("build-tag")
 @_output_options
 @click.argument("build_id", type=int)
@@ -712,8 +847,12 @@ def build_tag(
     build_id: int, tags: tuple[str, ...], project: str, yes: bool, dry_run: bool
 ) -> None:
     """Add tags to a build."""
-    if not _confirm_or_dry_run(
-        {
+    _write(
+        "azdo_tag_build",
+        project,
+        build_id,
+        list(tags),
+        preview={
             "action": "build-tag",
             "project": project,
             "build_id": build_id,
@@ -721,9 +860,7 @@ def build_tag(
         },
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(tools.azdo_tag_build(project, build_id, list(tags)))
+    )
 
 
 @azdo.command("pr-comment")
@@ -751,8 +888,14 @@ def pr_comment(
     dry_run: bool,
 ) -> None:
     """Comment on a pull request (new thread or reply)."""
-    if not _confirm_or_dry_run(
-        {
+    _write(
+        "azdo_comment_pull_request",
+        project,
+        repo,
+        pull_request_id,
+        text,
+        thread_id=thread_id,
+        preview={
             "action": "pr-comment",
             "project": project,
             "repo": repo,
@@ -762,12 +905,6 @@ def pr_comment(
         },
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(
-        tools.azdo_comment_pull_request(
-            project, repo, pull_request_id, text, thread_id=thread_id
-        )
     )
 
 
@@ -782,8 +919,12 @@ def attach(
     work_item_id: int, file_path: str, comment: str | None, yes: bool, dry_run: bool
 ) -> None:
     """Upload a local file and attach it to a work item."""
-    if not _confirm_or_dry_run(
-        {
+    _write(
+        "azdo_add_work_item_attachment",
+        work_item_id,
+        file_path,
+        comment=comment,
+        preview={
             "action": "attach",
             "work_item_id": work_item_id,
             "file_path": file_path,
@@ -791,9 +932,7 @@ def attach(
         },
         yes=yes,
         dry_run=dry_run,
-    ):
-        return
-    _echo(tools.azdo_add_work_item_attachment(work_item_id, file_path, comment=comment))
+    )
 
 
 @azdo.command("apply")
@@ -846,15 +985,11 @@ def apply(
     click.echo(f"About to apply {len(items)} operation(s):", err=True)
     for pos, entry in enumerate(plan_preview(items), start=1):
         click.echo(f"  {pos}. {json.dumps(entry, ensure_ascii=False)}", err=True)
-    if dry_run:
-        click.echo("(dry run — not applied)", err=True)
-        return
-    if not (yes or skip_confirmation()) and not click.confirm(
-        f"Apply all {len(items)} operation(s)?", default=False, err=True
-    ):
+    if not _agreed(f"Apply all {len(items)} operation(s)?", yes=yes, dry_run=dry_run):
         return
 
-    results = tools.azdo_apply_plan(plan, stop_on_error=stop_on_error)
+    with approved_writes(approval_for("azdo_apply_plan", {"plan": plan})):
+        results = tools.azdo_apply_plan(plan, stop_on_error=stop_on_error)
     payload = json.dumps(results, indent=2, ensure_ascii=False)
     if out:
         with open(out, "w", encoding="utf-8") as fh:

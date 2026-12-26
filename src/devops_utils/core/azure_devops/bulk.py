@@ -59,9 +59,9 @@ Rules:
 
 from __future__ import annotations
 
+import json
+from datetime import date
 from typing import Any
-
-import yaml
 
 from devops_utils.core.azure_devops.client import AzureDevOpsClient
 from devops_utils.core.azure_devops.workitems import (
@@ -110,16 +110,41 @@ UPDATE_FIELD_KEYS = (
 _REF_PREFIX = "ref:"
 
 
+CREATE_ONLY_KEYS = ("type", "tags", "parent")
+
+
+class PartiallyAppliedError(RuntimeError):
+    """An item was changed upstream before a later step of it failed."""
+
+    def __init__(self, work_item: dict[str, Any], cause: Exception) -> None:
+        self.work_item = work_item
+        super().__init__(
+            f"work item {work_item['id']} was already changed when a later step "
+            f"failed: {type(cause).__name__}: {cause}. Do not apply the item again; "
+            "finish it with an update to this id"
+        )
+
+
 class PlanError(ValueError):
     """A plan failed validation; the message lists every problem found."""
 
 
 def load_plan(text: str) -> dict[str, Any]:
     """Parse a YAML (or JSON — a YAML subset) plan document."""
+    import yaml
+
     data = yaml.safe_load(text)
     if not isinstance(data, dict):
         raise PlanError("plan must be a mapping with an 'items' list")
-    return data
+    plain: dict[str, Any] = json.loads(json.dumps(data, default=_iso_date))
+    return plain
+
+
+def _iso_date(value: Any) -> str:
+    """Render an unquoted YAML date, which JSON cannot carry, as ISO text."""
+    if isinstance(value, date):
+        return value.isoformat()
+    raise PlanError(f"plan holds an unsupported value: {value!r}")
 
 
 def validate_plan(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -183,6 +208,13 @@ def validate_plan(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]
                 f"{label}: nothing to update — give a field "
                 f"({'/'.join(UPDATE_FIELD_KEYS)}/fields), 'links' or 'comments'"
             )
+        if action == "update":
+            for key in CREATE_ONLY_KEYS:
+                if item.pop(key, None) is not None and key in raw:
+                    warnings.append(
+                        f"{label}: {key!r} is not applied to an existing item and "
+                        "will be ignored"
+                    )
         if action == "create" and item.get("id"):
             errors.append(f"{label}: create must not carry 'id'")
         if action == "create":
@@ -255,7 +287,18 @@ def plan_preview(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     preview: list[dict[str, Any]] = []
     for item in items:
         entry: dict[str, Any] = {"action": item["action"]}
-        for key in ("ref", "id", "project", "type", "title", "state", "assigned_to"):
+        for key in (
+            "ref",
+            "id",
+            "project",
+            "type",
+            "title",
+            "description",
+            "state",
+            "assigned_to",
+            "area_path",
+            "iteration_path",
+        ):
             if item.get(key) is not None:
                 entry[key] = item[key]
         if item.get("parent") is not None:
@@ -265,13 +308,16 @@ def plan_preview(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if item.get("fields"):
             entry["fields"] = item["fields"]
         if item.get("links"):
-            entry["links"] = [
-                f"{link.get('kind')}:{link.get('value')}" for link in item["links"]
-            ]
+            entry["links"] = [_describe_link(link) for link in item["links"]]
         if item.get("comments"):
-            entry["comments"] = len(item["comments"])
+            entry["comments"] = item["comments"]
         preview.append(entry)
     return preview
+
+
+def _describe_link(link: dict[str, Any]) -> str:
+    note = f" ({link['comment']})" if link.get("comment") else ""
+    return f"{link.get('kind')}:{link.get('value')}{note}"
 
 
 def apply_plan(
@@ -284,7 +330,8 @@ def apply_plan(
 
     Each result is ``{"ref", "action", "status", "id", "url"}`` with
     ``status`` one of ``created``/``updated``/``failed`` (plus ``"error"`` when
-    failed). A failed item never stops ref resolution bookkeeping; later items
+    failed, and ``"partially_applied"`` when the item was changed before a later
+    step of it failed). A failed item never stops ref resolution bookkeeping; later items
     parented to it fail with a clear message instead of mis-parenting.
 
     Args:
@@ -311,6 +358,13 @@ def apply_plan(
             )
             if item.get("ref"):
                 ref_ids[str(item["ref"])] = wi["id"]
+        except PartiallyAppliedError as exc:
+            result.update(
+                id=exc.work_item["id"],
+                url=exc.work_item.get("url"),
+                partially_applied=True,
+                error=str(exc),
+            )
         except Exception as exc:  # noqa: BLE001 - reported per item, not raised
             result["error"] = f"{type(exc).__name__}: {exc}"
         results.append(result)
@@ -356,8 +410,14 @@ def _apply_item(
     item: dict[str, Any],
     ref_ids: dict[str, int],
 ) -> dict[str, Any]:
-    """Apply one normalized item: create/update, then state, links, comments."""
-    if item["action"] == "create":
+    """Apply one normalized item: create/update, then state, links, comments.
+
+    A new item starts in its template's initial state, so a requested state
+    follows as a patch; that lets historical work land as Closed.
+    """
+    creating = item["action"] == "create"
+    changed = creating or _has_field_changes(item)
+    if creating:
         parent = _resolve_ref(item.get("parent"), ref_ids)
         wi = create_work_item(
             client,
@@ -372,32 +432,28 @@ def _apply_item(
             parent=int(parent) if parent is not None else None,
             fields=item.get("fields"),
         )
-        # New items start in the template's initial state; a requested state is
-        # applied as a follow-up patch so e.g. historical work can land Closed.
-        if item.get("state"):
-            wi = update_work_item(client, wi["id"], state=item["state"])
-    elif _has_field_changes(item):
+    elif changed:
         wi = update_work_item(
             client,
             int(item["id"]),
-            state=item.get("state"),
-            assigned_to=item.get("assigned_to"),
-            title=item.get("title"),
-            description=item.get("description"),
-            area_path=item.get("area_path"),
-            iteration_path=item.get("iteration_path"),
-            fields=item.get("fields"),
+            **{key: item.get(key) for key in (*UPDATE_FIELD_KEYS, "fields")},
         )
     else:
-        # Links/comments-only update: no field patch; the links patch and the
-        # comment patches below carry the whole change.
         wi = {"id": int(item["id"]), "url": None}
 
-    links = item.get("links") or []
-    if links:
-        wi = _add_links(client, wi["id"], links, item.get("project"), ref_ids)
-    for text in item.get("comments") or []:
-        wi = add_comment(client, wi["id"], text)
+    try:
+        if creating and item.get("state"):
+            wi = update_work_item(client, wi["id"], state=item["state"])
+        if links := item.get("links"):
+            wi = _add_links(client, wi["id"], links, item.get("project"), ref_ids)
+            changed = True
+        for text in item.get("comments") or []:
+            wi = add_comment(client, wi["id"], text)
+            changed = True
+    except Exception as exc:
+        if changed:
+            raise PartiallyAppliedError(wi, exc) from exc
+        raise
     return wi
 
 

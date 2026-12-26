@@ -1,13 +1,13 @@
 """Sanitize Kubernetes manifests by masking Secret values."""
 
 import os.path
-
-import yaml
+from typing import Any
 
 from devops_utils.core.io import eprint, input_confirm
 
 # Mask placeholder written into sanitized output, not a real credential.
 SECRET_MASK = "***secret_hidden**"  # nosec B105
+LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 
 
 def load_file(filename: str, debug: bool = False) -> str:
@@ -20,34 +20,42 @@ def load_file(filename: str, debug: bool = False) -> str:
         return f.read()
 
 
-def sanitize(data, debug: bool = False):
-    """Mask ``data``/``stringData`` values of every Kubernetes ``Secret`` document."""
+def sanitize(data: str, debug: bool = False) -> list[Any]:
+    """Mask every Secret value in a manifest, also for Secrets inside a ``List``.
 
-    def _hide(_obj, _key: str):
-        if _key not in _obj:
-            return
-        for k, _ in _obj[_key].items():
-            obj[_key][k] = SECRET_MASK
+    The copy of the manifest that ``kubectl apply`` keeps in an annotation holds
+    the same values, so it is masked too.
+    """
+    import yaml
+
+    documents = list(yaml.safe_load_all(data))
+    for document in documents:
+        _mask_secrets(document, debug)
+    return documents
+
+
+def _mask_secrets(resource: Any, debug: bool) -> None:
+    if not isinstance(resource, dict):
+        return
+    for item in resource.get("items") or []:
+        _mask_secrets(item, debug)
+    if resource.get("kind") != "Secret":
+        return
+    metadata = resource.get("metadata") or {}
+    annotations = metadata.get("annotations") or {}
+    if LAST_APPLIED in annotations:
+        annotations[LAST_APPLIED] = SECRET_MASK
+    for section in ("data", "stringData"):
+        for key in resource.get(section) or {}:
+            resource[section][key] = SECRET_MASK
             if debug:
-                name = (
-                    obj["metadata"]["name"]
-                    if "metadata" in obj and "name" in obj["metadata"]
-                    else ""
-                )
-                eprint(f"Ocultando key '{k}' do secret '{name}'")
-
-    out_objs = []
-    for obj in yaml.safe_load_all(data):
-        is_secret = "kind" in obj and obj["kind"] == "Secret"
-        if is_secret:
-            _hide(obj, "data")
-            _hide(obj, "stringData")
-        out_objs.append(obj)
-    return out_objs
+                eprint(f"Ocultando key '{key}' do secret '{metadata.get('name', '')}'")
 
 
 def dump_yaml(data, filename: str, force: bool, debug: bool) -> None:
     """Serialize ``data`` to ``filename`` (``-`` for stdout)."""
+    import yaml
+
     if not filename or not filename.strip():
         raise ValueError(f"filename '{filename}' is invalid")
 

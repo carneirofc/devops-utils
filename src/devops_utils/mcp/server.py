@@ -7,16 +7,36 @@ in the MCP SDK when the extra is not installed.
 
 import functools
 import inspect
-from typing import Any, Callable
-
-import yaml
+from enum import Enum
+from functools import lru_cache
+from typing import Annotated, Any, Callable
 
 from devops_utils.agent import tools as agent_tools
+from devops_utils.agent.approvals import approval_for, describe_change
+from devops_utils.core.azure_devops.policy import approved_writes
 from devops_utils.core.confirmation import SKIP_CONFIRMATION_ENV
 from devops_utils.core.confirmation import skip_confirmation as _skip_confirmation
 from devops_utils.core.encoding import configure_stderr
 from devops_utils.core.envfile import load_env_files
-from devops_utils.core.sanitizer import sanitize as _sanitize
+
+READ_TOOLS = (
+    agent_tools.azdo_digest_build_failure,
+    agent_tools.azdo_digest_pipelines,
+    agent_tools.azdo_digest_work_item,
+    agent_tools.azdo_digest_backlog,
+    agent_tools.azdo_list_repositories,
+    agent_tools.azdo_find_repo_files,
+    agent_tools.azdo_code_search,
+    agent_tools.azdo_list_work_items,
+    agent_tools.azdo_search_work_items,
+    agent_tools.azdo_get_work_item,
+    agent_tools.azdo_list_build_definitions,
+    agent_tools.azdo_list_builds,
+    agent_tools.azdo_get_build,
+    agent_tools.azdo_get_build_timeline,
+    agent_tools.azdo_list_build_logs,
+    agent_tools.azdo_get_build_log,
+)
 
 # All write tools gated behind a human confirmation (elicitation) prompt. Kept
 # as an explicit, auditable set separate from the read tools.
@@ -34,107 +54,125 @@ WRITE_TOOLS = (
 )
 
 
-_confirm_schema_cache: type | None = None
+class Unasked(Enum):
+    """What to do with a write when the client has no way to ask its user."""
+
+    ALLOWED = "allowed"
+    BLOCKED = "blocked"
 
 
+@lru_cache(maxsize=1)
 def _confirm_schema() -> type:
-    """Return (and cache) the Pydantic model used as the elicitation schema.
+    """Return the form shown with a confirmation.
 
-    Confirmation is driven by the elicitation ``action`` (accept/decline/cancel);
-    the optional ``note`` lets a human record why they approved or rejected. Built
-    lazily so importing this module never requires pydantic (an mcp-extra dep).
+    The answer is the elicitation action (accept, decline, cancel); ``note`` lets
+    a human record why. Built on first use because pydantic belongs to the
+    ``mcp`` extra.
     """
-    global _confirm_schema_cache
-    if _confirm_schema_cache is None:
-        from pydantic import BaseModel
+    from pydantic import BaseModel
 
-        class _Confirm(BaseModel):
-            note: str | None = None
+    class _Confirm(BaseModel):
+        note: str | None = None
 
-        _confirm_schema_cache = _Confirm
-    return _confirm_schema_cache
+    return _Confirm
 
 
-def _preview(fn: Callable[..., Any], kwargs: dict[str, Any]) -> str:
-    """Build a compact, human-readable description of a pending write call."""
-    args = ", ".join(f"{key}={value!r}" for key, value in kwargs.items())
-    return f"{fn.__name__}({args})"
+def _can_ask(ctx: Any) -> bool:
+    """Whether the client declared that it can show a confirmation form."""
+    capabilities = ctx.client_capabilities
+    elicitation = capabilities.elicitation if capabilities else None
+    return elicitation is not None and (
+        elicitation.form is not None or elicitation.url is None
+    )
 
 
-def _confirm_write(fn: Callable[..., Any], ctx_type: type) -> Callable[..., Any]:
+def _confirm_write(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a write callable so a human approves it before it runs.
 
-    The returned async tool preserves ``fn``'s name, docstring, and parameters
-    (so the MCP input schema is unchanged) and injects a keyword-only ``ctx``
-    parameter annotated with ``ctx_type`` (MCPServer's ``Context``). MCPServer detects
-    the context by its annotation and hides it from the tool's input schema.
+    The confirmation is an SDK resolver, not a ``ctx.elicit`` call: protocol
+    2026-07-28 has no channel for a server to call the client in the middle of a
+    tool, and resolvers work on both sides of that change. The SDK ties an answer
+    to the exact question, and the question spells out the whole change, so an
+    answer cannot be reused for different arguments.
 
-    Before executing, the wrapper elicits a confirmation from the client:
+    - ``accept`` runs ``fn`` under an approval for that change only.
+    - ``decline`` / ``cancel`` returns a ``cancelled`` status.
+    - A client that cannot ask gets a ``blocked`` status, unless
+      ``DEVOPS_UTILS_SKIP_CONFIRMATION`` is truthy.
 
-    - ``accept`` → run ``fn`` and return its result.
-    - ``decline`` / ``cancel`` → return a ``cancelled`` status without running.
-    - elicitation unavailable (client can't prompt / non-interactive) → fail
-      **closed** and return a ``blocked`` status, unless
-      ``DEVOPS_UTILS_SKIP_CONFIRMATION`` is truthy, in which case run ``fn``.
+    The tool keeps ``fn``'s name, docstring and input schema.
     """
+    from mcp.server.mcpserver import (
+        AcceptedElicitation,
+        Context,
+        Elicit,
+        ElicitationResult,
+        Resolve,
+    )
 
-    @functools.wraps(fn)
-    async def wrapper(*args: Any, **kwargs: Any) -> Any:
-        ctx = kwargs.pop("ctx")
-        call_kwargs = dict(zip(inspect.signature(fn).parameters, args))
-        call_kwargs.update(kwargs)
+    name = fn.__name__
+    signature = inspect.signature(fn)
+    schema = _confirm_schema()
 
-        message = (
-            f"About to write to Azure DevOps: {_preview(fn, call_kwargs)}\n"
+    def ask(ctx: Any, **arguments: Any) -> Any:
+        question = (
+            f"About to write to Azure DevOps: {describe_change(name, arguments)}\n"
             "Apply this change?"
         )
-        try:
-            result = await ctx.elicit(message=message, schema=_confirm_schema())
-        except Exception:
-            if _skip_confirmation():
-                return fn(**call_kwargs)
+        if _can_ask(ctx):
+            return Elicit(question, schema)
+        return Unasked.ALLOWED if _skip_confirmation() else Unasked.BLOCKED
+
+    _declare(ask, signature, ctx=Context)
+
+    @functools.wraps(fn)
+    def confirmed(decision: Any, **arguments: Any) -> Any:
+        if not isinstance(decision, AcceptedElicitation):
+            return {
+                "status": "cancelled",
+                "tool": name,
+                "message": "Change not applied — declined by human.",
+            }
+        if decision.data is Unasked.BLOCKED:
             return {
                 "status": "blocked",
-                "tool": fn.__name__,
+                "tool": name,
                 "message": (
                     "Human confirmation required but unavailable; set "
                     f"{SKIP_CONFIRMATION_ENV}=1 to allow unattended writes."
                 ),
             }
+        with approved_writes(approval_for(name, arguments)):
+            return fn(**arguments)
 
-        if result.action == "accept":
-            return fn(**call_kwargs)
-        return {
-            "status": "cancelled",
-            "tool": fn.__name__,
-            "message": "Change not applied — declined by human.",
-        }
+    _declare(
+        confirmed,
+        signature.replace(
+            return_annotation=_gate_return_type(signature.return_annotation)
+        ),
+        decision=Annotated[ElicitationResult[schema], Resolve(ask)],  # type: ignore[valid-type]  # schema is built at run time
+    )
+    return confirmed
 
-    # Rebuild the public signature as fn's params plus an injected, keyword-only
-    # ``ctx`` so MCPServer builds the same input schema and supplies the Context.
-    # MCPServer finds the context param via ``get_type_hints`` (i.e. __annotations__),
-    # so ``ctx`` must be added there too — as a fresh dict, since ``functools.wraps``
-    # aliases ``fn``'s annotations and mutating it would corrupt the original tool.
-    fn_sig = inspect.signature(fn)
-    ctx_param = inspect.Parameter(
-        "ctx", inspect.Parameter.KEYWORD_ONLY, annotation=ctx_type
-    )
-    # The gate may answer with a ``blocked``/``cancelled`` status mapping instead
-    # of ``fn``'s result, so the declared return widens to include a dict —
-    # otherwise MCPServer's output-schema validation rejects e.g. a ``list``
-    # tool's status mapping and the client only sees a bare tool error.
-    annotations: dict[str, Any] = {**fn.__annotations__, "ctx": ctx_type}
-    return_type = _gate_return_type(fn_sig.return_annotation)
-    if return_type is inspect.Signature.empty:
-        annotations.pop("return", None)
-    else:
-        annotations["return"] = return_type
-    wrapper.__signature__ = fn_sig.replace(  # type: ignore[attr-defined]
-        parameters=[*fn_sig.parameters.values(), ctx_param],
-        return_annotation=return_type,
-    )
-    wrapper.__annotations__ = annotations
-    return wrapper
+
+def _declare(
+    fn: Callable[..., Any], signature: inspect.Signature, **injected: Any
+) -> None:
+    """Give ``fn`` the parameters of ``signature`` plus SDK-injected ones."""
+    parameters = [
+        *signature.parameters.values(),
+        *(
+            inspect.Parameter(
+                name, inspect.Parameter.KEYWORD_ONLY, annotation=annotation
+            )
+            for name, annotation in injected.items()
+        ),
+    ]
+    annotations = {parameter.name: parameter.annotation for parameter in parameters}
+    if signature.return_annotation is not inspect.Signature.empty:
+        annotations["return"] = signature.return_annotation
+    fn.__signature__ = signature.replace(parameters=parameters)  # type: ignore[attr-defined]  # read by inspect
+    fn.__annotations__ = annotations
 
 
 def _gate_return_type(declared: Any) -> Any:
@@ -148,7 +186,8 @@ def _gate_return_type(declared: Any) -> Any:
 
 def _build_server():
     try:
-        from mcp.server.mcpserver import Context, MCPServer
+        from mcp.server.mcpserver import MCPServer
+        from mcp.types import ToolAnnotations
     except ModuleNotFoundError as exc:  # pragma: no cover - trivial guard
         raise SystemExit(
             "The MCP server requires the 'mcp' extra. "
@@ -157,7 +196,7 @@ def _build_server():
 
     server = MCPServer("devops-utils")
 
-    @server.tool()
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     def sanitize_manifest(manifest: str) -> str:
         """Mask Secret values in a Kubernetes YAML manifest.
 
@@ -167,8 +206,7 @@ def _build_server():
         Returns:
             The manifest with every Secret's ``data``/``stringData`` values masked.
         """
-        sanitized = _sanitize(manifest)
-        return yaml.dump_all(sanitized, default_flow_style=False)
+        return agent_tools.sanitize_manifest(manifest)
 
     # Azure DevOps tools. Registered from the framework-agnostic agent wrappers so
     # the logic (and docstrings the LLM reads) live in one place. Config comes
@@ -177,24 +215,13 @@ def _build_server():
     # Read tools register directly. Every write tool (work items, build tags,
     # PR comments) is wrapped with an elicitation gate so a human confirms each
     # mutation before it reaches Azure DevOps.
-    for fn in (
-        agent_tools.azdo_list_repositories,
-        agent_tools.azdo_find_repo_files,
-        agent_tools.azdo_code_search,
-        agent_tools.azdo_list_work_items,
-        agent_tools.azdo_search_work_items,
-        agent_tools.azdo_get_work_item,
-        agent_tools.azdo_list_build_definitions,
-        agent_tools.azdo_list_builds,
-        agent_tools.azdo_get_build,
-        agent_tools.azdo_get_build_timeline,
-        agent_tools.azdo_list_build_logs,
-        agent_tools.azdo_get_build_log,
-    ):
-        server.tool()(fn)
+    for fn in READ_TOOLS:
+        server.tool(annotations=ToolAnnotations(read_only_hint=True))(fn)
 
     for fn in WRITE_TOOLS:
-        server.tool()(_confirm_write(fn, Context))
+        server.tool(
+            annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True)
+        )(_confirm_write(fn))
 
     return server
 

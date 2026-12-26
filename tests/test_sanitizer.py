@@ -1,5 +1,6 @@
 """Tests for the manifest sanitizer and the CLI wrapper."""
 
+import yaml
 from click.testing import CliRunner
 
 from devops_utils.cli.main import cli
@@ -53,3 +54,40 @@ def test_cli_sanitize_to_stdout(tmp_path):
     assert SECRET_MASK in result.output
     assert "super-secret-token" not in result.output
     assert "blue" in result.output  # non-secret value survives
+
+
+def _leaks(manifest: str) -> bool:
+    return "c3VwZXI=" in yaml.dump_all(sanitize(manifest))
+
+
+def test_sanitize_masks_secrets_inside_a_list():
+    assert not _leaks(
+        "kind: List\nitems:\n- kind: Secret\n  data: {password: c3VwZXI=}\n"
+    )
+
+
+def test_sanitize_masks_the_last_applied_copy_kept_by_kubectl():
+    assert not _leaks(
+        "kind: Secret\n"
+        "metadata:\n  annotations:\n"
+        "    kubectl.kubernetes.io/last-applied-configuration: "
+        '\'{"data":{"password":"c3VwZXI="}}\'\n'
+        "data: {password: c3VwZXI=}\n"
+    )
+
+
+def test_sanitize_tolerates_empty_documents_and_empty_data():
+    assert sanitize("---\n---\nkind: Secret\ndata:\n") == [
+        None,
+        {"kind": "Secret", "data": None},
+    ]
+
+
+def test_cli_sanitize_never_overwrites_its_own_input(tmp_path):
+    source = tmp_path / "secret.yml"
+    source.write_text("kind: Secret\ndata: {password: c3VwZXI=}\n", encoding="utf-8")
+    result = CliRunner().invoke(
+        cli, ["sanitize", str(source), "-o", str(source), "--force"]
+    )
+    assert result.exit_code != 0
+    assert "c3VwZXI=" in source.read_text(encoding="utf-8")
