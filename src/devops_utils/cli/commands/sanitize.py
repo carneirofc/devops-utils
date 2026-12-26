@@ -1,5 +1,7 @@
 """``devops-utils sanitize`` — mask secrets in a Kubernetes manifest."""
 
+from pathlib import Path
+
 import click
 
 from devops_utils.core.sanitizer import dump_yaml, load_file
@@ -23,6 +25,8 @@ from devops_utils.core.sanitizer import sanitize as _sanitize
 def sanitize(file: str, output: str | None, force: bool, debug: bool) -> None:
     """Mask Secret values in the Kubernetes manifest FILE."""
     outfilename = output.strip() if output else f"{file}__debug__"
+    if Path(outfilename).resolve() == Path(file).resolve():
+        raise click.UsageError("--output must not be the manifest being sanitized")
 
     data = load_file(file, debug=debug)
     sanitized = _sanitize(data, debug=debug)

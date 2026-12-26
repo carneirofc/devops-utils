@@ -19,6 +19,9 @@ from devops_utils.core.azure_devops import (
 ORG = "https://dev.azure.com/contoso"
 
 
+pytestmark = pytest.mark.usefixtures("_writes_approved")
+
+
 def _client(handler):
     return AzureDevOpsClient(
         org_url=ORG, token="tkn", transport=httpx.MockTransport(handler)
@@ -186,7 +189,7 @@ def test_plan_preview_summarizes():
     (entry,) = plan_preview(items)
     assert entry["action"] == "create"
     assert entry["links"] == ["hyperlink:https://x"]
-    assert entry["comments"] == 2
+    assert entry["comments"] == ["a", "b"]
 
 
 # --------------------------------------------------------------------------- #
@@ -464,3 +467,29 @@ def test_cli_apply_invalid_plan_errors_before_confirmation(tmp_path):
     result = CliRunner().invoke(azdo, ["apply", str(plan), "--yes"])
     assert result.exit_code != 0
     assert "invalid plan" in result.output + result.stderr
+
+
+def test_unquoted_yaml_dates_reach_the_api_as_iso_text():
+    plan = load_plan(
+        "items:\n  - id: 7\n    fields:\n"
+        "      Microsoft.VSTS.Scheduling.TargetDate: 2026-08-31\n"
+    )
+    assert plan["items"][0]["fields"] == {
+        "Microsoft.VSTS.Scheduling.TargetDate": "2026-08-31"
+    }
+
+
+def test_preview_shows_a_link_note():
+    items, _ = validate_plan(
+        {
+            "items": [
+                {
+                    "id": 7,
+                    "links": [
+                        {"kind": "hyperlink", "value": "https://x", "comment": "why"}
+                    ],
+                }
+            ]
+        }
+    )
+    assert plan_preview(items)[0]["links"] == ["hyperlink:https://x (why)"]

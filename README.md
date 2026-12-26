@@ -15,7 +15,8 @@ Two things it does today:
 
 - **Azure DevOps, made scriptable and agent-friendly** — work items, builds,
   repositories and pull requests over plain REST, on cloud and on-prem alike,
-  with clean JSON on stdout and a human confirmation in front of every write.
+  with clean JSON on stdout. The client is read-only unless a human approved the
+  exact change.
 - **Kubernetes manifest sanitizing** — mask every `Secret` value so a manifest
   can be pasted into a ticket, a chat, or an LLM prompt.
 
@@ -61,8 +62,7 @@ devops-utils sanitize manifest.yml -o -
 devops-utils azdo list --project MyProject --mine --state Active
 
 # Why did the last build on main fail?
-devops-utils azdo builds --project MyProject --branch main --result failed --top 1
-devops-utils azdo timeline 1234 --project MyProject
+devops-utils azdo digest build --project MyProject --branch main
 
 # File a bug under an Epic, linked to the offending commit
 devops-utils azdo create --project MyProject --type Bug --parent 1400 \

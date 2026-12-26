@@ -2,7 +2,6 @@
 
 import click
 
-from devops_utils import __version__
 from devops_utils.cli.commands.azdo import azdo
 from devops_utils.cli.commands.sanitize import sanitize
 from devops_utils.cli.commands.setup import setup
@@ -10,8 +9,24 @@ from devops_utils.core.encoding import configure_stdio
 from devops_utils.core.envfile import load_env_files
 
 
+def _show_version(ctx: click.Context, _param: click.Parameter, asked: bool) -> None:
+    if not asked or ctx.resilient_parsing:
+        return
+    from devops_utils import __version__
+
+    click.echo(f"devops-utils, version {__version__}")
+    ctx.exit()
+
+
 @click.group()
-@click.version_option(__version__, prog_name="devops-utils")
+@click.option(
+    "--version",
+    is_flag=True,
+    is_eager=True,
+    expose_value=False,
+    callback=_show_version,
+    help="Show the version and exit.",
+)
 def cli() -> None:
     """A set of utility tools for DevOps."""
     # Work-item text and this CLI's own output are non-ASCII; a redirected

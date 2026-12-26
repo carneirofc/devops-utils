@@ -44,7 +44,7 @@ previews every operation in the batch and asks a single
 Pass `--yes`/`-y` to skip the prompt, or `--dry-run` to print the preview and
 exit without applying anything. `DEVOPS_UTILS_SKIP_CONFIRMATION` also skips
 the prompt, for scripted use. Implemented in
-`src/devops_utils/cli/commands/azdo.py` (`_confirm_or_dry_run`) and shared
+`src/devops_utils/cli/commands/azdo.py` (`_write`) and shared
 with the MCP server via `src/devops_utils/core/confirmation.py`.
 
 The preview, the `(dry run — not applied)` marker, and the prompt all go to
@@ -53,11 +53,23 @@ The preview, the `(dry run — not applied)` marker, and the prompt all go to
 With `--dry-run`, or when the prompt is
 declined, stdout is empty and the exit code is 0.
 
+## Enforcement
+
+Underneath both gates, the HTTP client is read-only: it refuses any request that
+is not a known read unless it runs under an approval for that exact change (which
+item, build or pull request, and how many creates). `DELETE` and every endpoint
+this package does not use are refused even with an approval, and a write is sent
+once, never retried. Implemented in
+`src/devops_utils/core/azure_devops/policy.py`; the approval for each tool is
+derived from the change shown to the human in
+`src/devops_utils/agent/approvals.py`.
+
 ## Surfaces
 
 The same operations are exposed three ways, all reading the env vars above:
 
-- **CLI**: `devops-utils azdo {repos,files,code-search,list,search,get,create,update,comment,tag,link,unlink,attach,apply,definitions,builds,build,timeline,logs,log,build-tag,pr-comment}`
+- **CLI**: `devops-utils azdo digest {build,pipelines,item,backlog}` and
+  `devops-utils azdo {repos,files,code-search,list,search,get,create,update,comment,tag,link,unlink,attach,apply,definitions,builds,build,timeline,logs,log,build-tag,pr-comment}`
 - **MCP tools**: `azdo_*` (run `devops-utils-mcp`)
 - **Agent callables**: `devops_utils.agent.tools.azdo_*`
 
@@ -174,6 +186,21 @@ semantics). `--mine` / `assigned_to="@Me"` uses the WIQL `@Me` macro — the
 server resolves the identity behind the token, so "assigned to me" needs no
 configured email. "Pending" work is the non-closed states of the process
 template (e.g. `--state New --state Active`).
+
+## Digests (read-only)
+
+One call that answers a whole question, with the relevant part already picked
+out by fixed rules. The same upstream state always gives the same output.
+
+| CLI | Tool | Answers |
+| --- | --- | --- |
+| `azdo digest build [ID] --project P [--definition ID] [--branch B]` | `azdo_digest_build_failure` | Why did it fail? Failed steps, unique errors, numbered log lines around each problem. Without an id: the newest failure |
+| `azdo digest pipelines --project P [--definition ID] [--branch B]` | `azdo_digest_pipelines` | Which pipelines are broken, and since which run? |
+| `azdo digest item ID` | `azdo_digest_work_item` | Text, parent chain, children, related items, linked commits/PRs/builds |
+| `azdo digest backlog --project P [list filters]` | `azdo_digest_backlog` | Counts by state, type and assignee, plus the newest changes |
+
+Log excerpts scan the last 2,000 lines of each failed step and mask values that
+look like credentials. Anything left out is counted in the result.
 
 ## Repo search (three tiers)
 

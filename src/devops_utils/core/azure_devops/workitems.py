@@ -14,12 +14,24 @@ Design notes for cross-compat (cloud + on-prem Server):
 from __future__ import annotations
 
 import os
+from functools import partial
 from typing import Any
 
-from devops_utils.core.azure_devops.client import AzureDevOpsClient
+from devops_utils.core.azure_devops.client import AzureDevOpsClient, segment
 from devops_utils.core.azure_devops.repos import resolve_repo
 
 JSON_PATCH = "application/json-patch+json"
+MAX_IDS_PER_REQUEST = 200
+MAX_QUERY_RESULTS = 20_000
+SUMMARY_FIELDS = (
+    "System.WorkItemType",
+    "System.Title",
+    "System.State",
+    "System.AssignedTo",
+    "System.Tags",
+    "System.AreaPath",
+    "System.IterationPath",
+)
 
 # Reference kinds accepted by :func:`add_link`.
 LINK_KINDS = (
@@ -124,7 +136,7 @@ def create_work_item(
 
     data = client.request(
         "POST",
-        f"{project}/_apis/wit/workitems/${work_item_type}",
+        f"{segment(project)}/_apis/wit/workitems/${segment(work_item_type)}",
         json=ops,
         content_type=JSON_PATCH,
     )
@@ -194,19 +206,26 @@ def set_tags(
     Args:
         tags: Tags to apply.
         mode: ``"add"`` merges with existing tags; ``"replace"`` overwrites.
+
+    A merge is applied only if the item is still at the revision the tags were
+    read from, so a tag someone else adds in between is never dropped; the
+    server rejects the patch instead.
     """
     if mode not in ("add", "replace"):
         raise ValueError(f"mode must be 'add' or 'replace', got {mode!r}")
 
     final = list(tags)
+    ops: list[dict[str, Any]] = []
     if mode == "add":
         current = client.request("GET", f"_apis/wit/workitems/{work_item_id}")
         existing_raw = (current.get("fields", {}) or {}).get("System.Tags", "")
         existing = [t.strip() for t in existing_raw.split(";") if t.strip()]
         seen = {t.lower() for t in existing}
         final = existing + [t for t in tags if t.lower() not in seen]
+        if current.get("rev") is not None:
+            ops.append({"op": "test", "path": "/rev", "value": current["rev"]})
 
-    ops = [_add("/fields/System.Tags", "; ".join(final))]
+    ops.append(_add("/fields/System.Tags", "; ".join(final)))
     data = client.request(
         "PATCH",
         f"_apis/wit/workitems/{work_item_id}",
@@ -425,9 +444,11 @@ def query_wiql(
     client: AzureDevOpsClient, project: str, wiql: str, top: int = 50
 ) -> list[int]:
     """Run a WIQL query and return the matching work-item ids."""
+    if not 1 <= top <= MAX_QUERY_RESULTS:
+        raise ValueError(f"top must be between 1 and {MAX_QUERY_RESULTS}, got {top}")
     data = client.request(
         "POST",
-        f"{project}/_apis/wit/wiql",
+        f"{segment(project)}/_apis/wit/wiql",
         params={"$top": top},
         json={"query": wiql},
     )
@@ -457,28 +478,19 @@ def list_work_items(
     2019.1+). ``area_path``/``iteration_path`` match the given node and
     everything under it (Azure Boards area/iteration tree).
     """
-    clauses = [f"[System.TeamProject] = '{_esc(project)}'"]
-    if states:
-        clauses.append(_in_clause("System.State", states))
-    if types:
-        clauses.append(_in_clause("System.WorkItemType", types))
-    if assigned_to:
-        clauses.append(_assigned_clause(assigned_to))
-    if parent is not None:
-        clauses.append(f"[System.Parent] = {int(parent)}")
-    if area_path:
-        clauses.append(_under_clause("System.AreaPath", area_path))
-    if iteration_path:
-        clauses.append(_under_clause("System.IterationPath", iteration_path))
-    clauses.extend(_tag_clauses(tags))
-    # WIQL, not SQL; all interpolated values pass through _esc(). nosec B608
-    wiql = (
-        "SELECT [System.Id] FROM WorkItems WHERE "  # nosec B608
-        + " AND ".join(clauses)
-        + " ORDER BY [System.ChangedDate] DESC"
+    return _query_work_items(
+        client,
+        project,
+        [],
+        states=states,
+        types=types,
+        assigned_to=assigned_to,
+        tags=tags,
+        parent=parent,
+        area_path=area_path,
+        iteration_path=iteration_path,
+        top=top,
     )
-    ids = query_wiql(client, project, wiql, top=top)
-    return _get_batch(client, ids)
 
 
 def search_work_items(
@@ -501,10 +513,52 @@ def search_work_items(
     ``area_path``, and ``iteration_path`` filters as :func:`list_work_items`.
     """
     term = _esc(text)
-    clauses = [
-        f"[System.TeamProject] = '{_esc(project)}'",
-        f"([System.Title] CONTAINS '{term}' OR [System.Description] CONTAINS '{term}')",
-    ]
+    return _query_work_items(
+        client,
+        project,
+        [
+            f"([System.Title] CONTAINS '{term}' OR [System.Description] CONTAINS '{term}')"
+        ],
+        states=states,
+        types=types,
+        assigned_to=assigned_to,
+        tags=tags,
+        parent=parent,
+        area_path=area_path,
+        iteration_path=iteration_path,
+        top=top,
+    )
+
+
+def _query_work_items(
+    client: AzureDevOpsClient,
+    project: str,
+    conditions: list[str],
+    *,
+    top: int,
+    **filters: Any,
+) -> list[dict[str, Any]]:
+    wiql = work_item_wiql(project, conditions, **filters)
+    return _get_batch(client, query_wiql(client, project, wiql, top=top))
+
+
+def work_item_wiql(
+    project: str,
+    conditions: list[str] | None = None,
+    *,
+    states: list[str] | None = None,
+    types: list[str] | None = None,
+    assigned_to: str | None = None,
+    tags: list[str] | None = None,
+    parent: int | None = None,
+    area_path: str | None = None,
+    iteration_path: str | None = None,
+) -> str:
+    """Build the WIQL query shared by listing, searching and digests.
+
+    ``conditions`` are extra WIQL clauses whose values are already escaped.
+    """
+    clauses = [f"[System.TeamProject] = '{_esc(project)}'", *(conditions or [])]
     if states:
         clauses.append(_in_clause("System.State", states))
     if types:
@@ -518,14 +572,11 @@ def search_work_items(
     if iteration_path:
         clauses.append(_under_clause("System.IterationPath", iteration_path))
     clauses.extend(_tag_clauses(tags))
-    # WIQL, not SQL; all interpolated values pass through _esc(). nosec B608
-    wiql = (
-        "SELECT [System.Id] FROM WorkItems WHERE "  # nosec B608
+    return (
+        "SELECT [System.Id] FROM WorkItems WHERE "  # nosec B608 - WIQL, values escaped
         + " AND ".join(clauses)
         + " ORDER BY [System.ChangedDate] DESC"
     )
-    ids = query_wiql(client, project, wiql, top=top)
-    return _get_batch(client, ids)
 
 
 # --------------------------------------------------------------------------- #
@@ -640,9 +691,38 @@ def _under_clause(field: str, value: str) -> str:
 
 
 def _get_batch(client: AzureDevOpsClient, ids: list[int]) -> list[dict[str, Any]]:
-    if not ids:
-        return []
-    joined = ",".join(str(i) for i in ids)
-    data = client.request("GET", "_apis/wit/workitems", params={"ids": joined})
-    items = data.get("value", []) if isinstance(data, dict) else []
-    return [_trim(item) for item in items]
+    return [_trim(item) for item in get_raw_work_items(client, ids, SUMMARY_FIELDS)]
+
+
+def get_raw_work_items(
+    client: AzureDevOpsClient, ids: list[int], fields: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """Fetch ``fields`` of many work items, in ``ids`` order.
+
+    The API takes at most 200 ids per request. Items deleted since the ids were
+    read are left out instead of failing the whole batch.
+    """
+    chunks = [
+        ids[start : start + MAX_IDS_PER_REQUEST]
+        for start in range(0, len(ids), MAX_IDS_PER_REQUEST)
+    ]
+
+    def read(chunk: list[int]) -> Any:
+        return client.request(
+            "GET",
+            "_apis/wit/workitems",
+            params={
+                "ids": ",".join(map(str, chunk)),
+                "fields": ",".join(fields),
+                "errorPolicy": "omit",
+            },
+        )
+
+    pages = client.gather([partial(read, chunk) for chunk in chunks])
+    return [
+        item
+        for page in pages
+        if isinstance(page, dict)
+        for item in page.get("value", [])
+        if item
+    ]

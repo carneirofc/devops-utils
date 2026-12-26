@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from devops_utils.core.azure_devops.client import AzureDevOpsClient
+from devops_utils.core.azure_devops.client import AzureDevOpsClient, segment
 
 
 def _trim_build(build: dict[str, Any]) -> dict[str, Any]:
@@ -65,14 +65,16 @@ def list_builds(
     if results:
         params["resultFilter"] = ",".join(results)
 
-    data = client.request("GET", f"{project}/_apis/build/builds", params=params)
+    data = client.request(
+        "GET", f"{segment(project)}/_apis/build/builds", params=params
+    )
     builds = data.get("value", []) if isinstance(data, dict) else []
     return [_trim_build(build) for build in builds]
 
 
 def get_build(client: AzureDevOpsClient, project: str, build_id: int) -> dict[str, Any]:
     """Fetch a single build by id (trimmed)."""
-    data = client.request("GET", f"{project}/_apis/build/builds/{build_id}")
+    data = client.request("GET", f"{segment(project)}/_apis/build/builds/{build_id}")
     return _trim_build(data if isinstance(data, dict) else {})
 
 
@@ -93,7 +95,9 @@ def list_definitions(
     params: dict[str, Any] = {"$top": top}
     if name:
         params["name"] = name
-    data = client.request("GET", f"{project}/_apis/build/definitions", params=params)
+    data = client.request(
+        "GET", f"{segment(project)}/_apis/build/definitions", params=params
+    )
     definitions = data.get("value", []) if isinstance(data, dict) else []
     return [
         {
@@ -126,7 +130,9 @@ def get_build_timeline(
         Timeline records sorted by their ``order``, trimmed to ``{id, parent_id,
         type, name, state, result, log_id, start_time, finish_time, issues}``.
     """
-    data = client.request("GET", f"{project}/_apis/build/builds/{build_id}/timeline")
+    data = client.request(
+        "GET", f"{segment(project)}/_apis/build/builds/{build_id}/timeline"
+    )
     records = data.get("records", []) if isinstance(data, dict) else []
     trimmed = [
         {
@@ -158,7 +164,9 @@ def list_build_logs(
     Use ``line_count`` with :func:`get_build_log`'s ``start_line`` to tail a
     large log instead of downloading it whole.
     """
-    data = client.request("GET", f"{project}/_apis/build/builds/{build_id}/logs")
+    data = client.request(
+        "GET", f"{segment(project)}/_apis/build/builds/{build_id}/logs"
+    )
     logs = data.get("value", []) if isinstance(data, dict) else []
     return [{"id": log.get("id"), "line_count": log.get("lineCount")} for log in logs]
 
@@ -185,7 +193,7 @@ def get_build_log(
         params["endLine"] = end_line
     data = client.request(
         "GET",
-        f"{project}/_apis/build/builds/{build_id}/logs/{log_id}",
+        f"{segment(project)}/_apis/build/builds/{build_id}/logs/{log_id}",
         params=params or None,
     )
     if isinstance(data, str):
@@ -203,7 +211,7 @@ def add_build_tags(
     if not tags:
         raise ValueError("tags must not be empty")
     data = client.request(
-        "POST", f"{project}/_apis/build/builds/{build_id}/tags", json=tags
+        "POST", f"{segment(project)}/_apis/build/builds/{build_id}/tags", json=tags
     )
     if isinstance(data, dict):
         return list(data.get("value", []))

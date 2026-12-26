@@ -13,7 +13,12 @@ from __future__ import annotations
 from fnmatch import fnmatch
 from typing import Any
 
-from devops_utils.core.azure_devops.client import AzureDevOpsClient, AzureDevOpsError
+from devops_utils.core.azure_devops.client import (
+    AzureDevOpsClient,
+    AzureDevOpsError,
+    search_base_url,
+    segment,
+)
 
 
 def list_repositories(
@@ -29,7 +34,11 @@ def list_repositories(
 
     Returns a trimmed list of ``{id, name, project, default_branch, web_url}``.
     """
-    path = f"{project}/_apis/git/repositories" if project else "_apis/git/repositories"
+    path = (
+        f"{segment(project)}/_apis/git/repositories"
+        if project
+        else "_apis/git/repositories"
+    )
     data = client.request("GET", path)
     repos = data.get("value", []) if isinstance(data, dict) else []
     needle = (name_filter or "").lower()
@@ -75,7 +84,9 @@ def find_repo_items(
         params["versionDescriptor.version"] = branch
         params["versionDescriptor.versionType"] = "branch"
     data = client.request(
-        "GET", f"{project}/_apis/git/repositories/{repo}/items", params=params
+        "GET",
+        f"{segment(project)}/_apis/git/repositories/{segment(repo)}/items",
+        params=params,
     )
     items = data.get("value", []) if isinstance(data, dict) else []
 
@@ -101,15 +112,6 @@ def find_repo_items(
         if len(matches) >= top:
             break
     return matches
-
-
-def _search_base_url(org_url: str) -> str:
-    """Derive the Search-service base URL from the org URL.
-
-    Cloud hosts the Search API on ``almsearch.dev.azure.com``; on-prem serves
-    it from the collection URL itself.
-    """
-    return org_url.replace("://dev.azure.com", "://almsearch.dev.azure.com", 1)
 
 
 def code_search(
@@ -150,9 +152,9 @@ def code_search(
     try:
         data = client.request(
             "POST",
-            f"{project}/_apis/search/codesearchresults",
+            f"{segment(project)}/_apis/search/codesearchresults",
             json=body,
-            base_url=_search_base_url(client.org_url),
+            base_url=search_base_url(client.org_url),
         )
     except AzureDevOpsError as exc:
         if exc.status_code == 404:
@@ -184,7 +186,9 @@ def resolve_repo(client: AzureDevOpsClient, project: str, repo: str) -> dict[str
     Returns ``{"project_id": ..., "repo_id": ...}``. Both GUIDs are needed to
     build the ``vstfs://`` artifact URIs used for commit/PR/branch links.
     """
-    data = client.request("GET", f"{project}/_apis/git/repositories/{repo}")
+    data = client.request(
+        "GET", f"{segment(project)}/_apis/git/repositories/{segment(repo)}"
+    )
     if not isinstance(data, dict) or not data.get("id"):
         raise ValueError(f"Repository {repo!r} not found in project {project!r}")
     project_id = (data.get("project") or {}).get("id")

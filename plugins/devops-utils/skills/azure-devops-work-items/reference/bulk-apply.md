@@ -59,7 +59,11 @@ Rules and behaviour:
   `created`/`updated`/`failed` (+ `error`)/`skipped`. A failure doesn't stop
   the batch unless `--stop-on-error`; items referencing a failed `ref` fail
   with a clear message instead of mis-parenting. Nothing is rolled back —
-  re-run with the failed items only, or switch them to `id:` updates.
+  re-run with the failed items only, or switch them to `id:` updates. A failed
+  item with `partially_applied: true` already exists upstream under the reported
+  `id`: finish it with an `id:` update, never by creating it again.
+- `type`, `tags` and `parent` are not applied to an existing item; the review
+  warns when an update carries them.
 - Exit code is non-zero if any item failed.
 
 ```bash

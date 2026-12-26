@@ -122,7 +122,11 @@ and returns a `cancelled` status.
 
 If the client can't prompt — elicitation unsupported, or a non-interactive run —
 the write is **blocked** rather than silently applied, unless
-`DEVOPS_UTILS_SKIP_CONFIRMATION` is truthy. Read tools are never gated.
+`DEVOPS_UTILS_SKIP_CONFIRMATION` is truthy. Read tools are never gated, and
+every tool carries the MCP read-only or destructive hint.
+
+For a bulk plan the prompt lists every operation with its full content. The
+approval you give covers only the change you were shown.
 
 ## Use it as a Claude Code plugin
 
@@ -182,8 +186,22 @@ The tools are plain Python functions — no MCP, no framework:
 ```python
 from devops_utils.agent import tools
 
-builds = tools.azdo_list_builds("MyProject", branch="main", results=["failed"], top=5)
-timeline = tools.azdo_get_build_timeline("MyProject", builds[0]["id"])
+failure = tools.azdo_digest_build_failure("MyProject", branch="main")
+backlog = tools.azdo_digest_backlog("MyProject", states=["Active"])
+```
+
+Reads just work. A write raises `WriteNotApprovedError` until you wrap it in an
+approval, which is the place to ask your user:
+
+```python
+from devops_utils.agent import tools
+from devops_utils.agent.approvals import approval_for, describe_change
+from devops_utils.core.azure_devops.policy import approved_writes
+
+change = {"work_item_id": 42, "text": "Fixed in build 1234"}
+if input(describe_change("azdo_comment_work_item", change)) == "yes":
+    with approved_writes(approval_for("azdo_comment_work_item", change)):
+        tools.azdo_comment_work_item(**change)
 ```
 
 Their docstrings are written to be read by an LLM, so they register cleanly with
