@@ -13,7 +13,8 @@ Description
 
 A set of utility tools for DevOps, built around a dependency-free core that is
 exposed through several optional surfaces: a **CLI**, an **MCP server**,
-**agent tools**, a **Claude Code plugin**, a **TUI**, and a **Qt UI**.
+**agent tools** and a **Claude Code plugin**. A TUI and a Qt UI are planned; for
+now they only open a placeholder.
 
 Two things it does today:
 
@@ -23,6 +24,8 @@ Two things it does today:
   exact change.
 - **Kubernetes manifest sanitizing** — mask every `Secret` value so a manifest
   can be pasted into a ticket, a chat, or an LLM prompt.
+
+![A Kubernetes manifest before and after devops-utils sanitize: every Secret value is masked, the ConfigMap is unchanged](https://raw.githubusercontent.com/carneirofc/devops-utils/master/docs/screenshots/sanitize.webp)
 
 Requires Python 3.12+.
 
@@ -46,7 +49,7 @@ The extra is not optional: `azdo` needs `[azure]`, the MCP server needs `[mcp]`,
 and `[all]` covers everything. Or install it the usual way:
 
 ```bash
-pip install "devops-utils[all]"        # or [azure] / [mcp] / [tui] / [qt]
+pip install "devops-utils[all]"        # or [azure] / [mcp]
 uv tool install "devops-utils[all]"    # isolated, always on PATH
 scripts/package.sh -si                 # Arch: build this checkout as devops-utils-git
 ```
@@ -79,6 +82,13 @@ devops-utils azdo apply plan.yml --dry-run
 # Install the bundled agent skills and Claude Code subagents
 devops-utils setup all
 ```
+
+| Why did the build fail? | What is in the backlog? | Review a whole plan, then apply it |
+| --- | --- | --- |
+| [![azdo digest build naming the failed step, with the relevant log lines and a masked password](https://raw.githubusercontent.com/carneirofc/devops-utils/master/docs/screenshots/build-digest.webp)](https://raw.githubusercontent.com/carneirofc/devops-utils/master/docs/screenshots/build-digest.webp) | [![azdo digest backlog counting work items by state and assignee, then listed as a table through jq](https://raw.githubusercontent.com/carneirofc/devops-utils/master/docs/screenshots/backlog.webp)](https://raw.githubusercontent.com/carneirofc/devops-utils/master/docs/screenshots/backlog.webp) | [![azdo apply listing three operations, asking for confirmation, and reporting the results](https://raw.githubusercontent.com/carneirofc/devops-utils/master/docs/screenshots/plan-approval.webp)](https://raw.githubusercontent.com/carneirofc/devops-utils/master/docs/screenshots/plan-approval.webp) |
+
+The screenshots are real command output on invented data; `scripts/screenshots/capture.py`
+renders them against a local mock of Azure DevOps.
 
 Azure DevOps access is configured entirely through environment variables
 (`AZURE_DEVOPS_ORG_URL`, `AZURE_DEVOPS_TOKEN`, …) — no credentials are ever read
