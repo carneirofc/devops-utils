@@ -6,6 +6,10 @@ Description
 [![Latest release](https://img.shields.io/github/release/carneirofc/devops-utils.svg?style=flat)](https://github.com/carneirofc/devops-utils/releases)
 [![PyPI version fury.io](https://badge.fury.io/py/devops-utils.svg)](https://pypi.python.org/pypi/devops-utils/)
 [![Documentation](https://img.shields.io/badge/docs-github.io-blue.svg?style=flat)](https://carneirofc.github.io/devops-utils/)
+[![Security](https://github.com/carneirofc/devops-utils/actions/workflows/security.yml/badge.svg?branch=master)](https://github.com/carneirofc/devops-utils/actions/workflows/security.yml)
+[![Docs deployment](https://github.com/carneirofc/devops-utils/actions/workflows/pages.yml/badge.svg?branch=master)](https://github.com/carneirofc/devops-utils/actions/workflows/pages.yml)
+[![Python versions](https://img.shields.io/pypi/pyversions/devops-utils?logo=python&logoColor=white)](https://pypi.org/project/devops-utils/)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/carneirofc/devops-utils/blob/master/LICENSE)
 
 A set of utility tools for DevOps, built around a dependency-free core that is
 exposed through several optional surfaces: a **CLI**, an **MCP server**,

@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Comment check.** `scripts/check_comments.py` fails when a Python file gains
   comments beyond `scripts/comment_baseline.json`; it runs in CI and pre-commit.
   Ruff also bans `click` outside `cli/` and the removed `mcp.server.fastmcp`.
+- More badges at the top of the README.
 
 ### Changed
 
