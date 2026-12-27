@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comments beyond `scripts/comment_baseline.json`; it runs in CI and pre-commit.
   Ruff also bans `click` outside `cli/` and the removed `mcp.server.fastmcp`.
 - More badges at the top of the README.
+- Screenshots in the README, rendered from real CLI runs on invented data by
+  `scripts/screenshots/capture.py`.
 
 ### Changed
 

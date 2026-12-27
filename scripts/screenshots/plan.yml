@@ -1,0 +1,13 @@
+project: Contoso Shop
+items:
+  - ref: guest
+    type: Feature
+    title: Guest checkout
+    tags: [checkout]
+  - type: User Story
+    title: Pay without an account
+    parent: ref:guest
+    assigned_to: Alex Doe
+  - id: 1421
+    state: Active
+    comments: [Unblocked by the guest checkout work.]
