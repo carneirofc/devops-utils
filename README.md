@@ -13,7 +13,8 @@ Description
 
 A set of utility tools for DevOps, built around a dependency-free core that is
 exposed through several optional surfaces: a **CLI**, an **MCP server**,
-**agent tools**, a **Claude Code plugin**, a **TUI**, and a **Qt UI**.
+**agent tools** and a **Claude Code plugin**. A TUI and a Qt UI are planned; for
+now they only open a placeholder.
 
 Two things it does today:
 
@@ -48,7 +49,7 @@ The extra is not optional: `azdo` needs `[azure]`, the MCP server needs `[mcp]`,
 and `[all]` covers everything. Or install it the usual way:
 
 ```bash
-pip install "devops-utils[all]"        # or [azure] / [mcp] / [tui] / [qt]
+pip install "devops-utils[all]"        # or [azure] / [mcp]
 uv tool install "devops-utils[all]"    # isolated, always on PATH
 scripts/package.sh -si                 # Arch: build this checkout as devops-utils-git
 ```
