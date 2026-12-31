@@ -1,9 +1,11 @@
 """Tests for the manifest sanitizer and the CLI wrapper."""
 
+import pytest
 import yaml
 from click.testing import CliRunner
 
 from devops_utils.cli.main import cli
+from devops_utils.core.io import input_confirm
 from devops_utils.core.sanitizer import LAST_APPLIED, SECRET_MASK, sanitize
 
 SECRET_MANIFEST = """
@@ -126,3 +128,14 @@ def test_cli_sanitize_never_overwrites_its_own_input(tmp_path):
     )
     assert result.exit_code != 0
     assert "c3VwZXI=" in source.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [("y", True), ("Y", True), ("YES", True), (" yes", True), ("N", False)],
+)
+def test_input_confirm_ignores_case_and_surrounding_spaces(
+    monkeypatch, answer, expected
+):
+    monkeypatch.setattr("builtins.input", lambda _message: answer)
+    assert input_confirm("overwrite?") is expected

@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kind`, the shape the raw Kubernetes API returns. They used to come out
   unmasked.
 
+### Fixed
+
+- The overwrite prompt of `sanitize` takes `Y`, `YES` and answers with
+  surrounding spaces as yes. It used to accept them and then refuse to
+  overwrite.
+
 ## [0.14.0] - 2026-12-31
 
 ### Security

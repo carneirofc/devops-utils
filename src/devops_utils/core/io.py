@@ -9,7 +9,7 @@ def input_confirm(message: str) -> bool:
     response = input(_message)
     while response.lower().strip() not in ("yes", "y", "n", "no"):
         response = input(f"Please, enter a valid input! {_message}\n")
-    return response.startswith("y")
+    return response.lower().strip().startswith("y")
 
 
 def eprint(*args, **kwargs) -> None:
