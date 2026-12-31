@@ -13,8 +13,9 @@ shared, logged, or committed without exposing secret material.
 For every object whose `kind` is `Secret`, at any depth of a document (inside a
 `List`, a `Template`, an array), all values under `data` and `stringData` are
 replaced with the mask `***secret_hidden**`. Items of a `SecretList` count as
-Secrets also without their own `kind`. Everything else passes through unchanged,
-and document order is preserved.
+Secrets also without their own `kind`. The `last-applied-configuration` annotation
+is masked on every Secret, and on any other object when it contains a Secret.
+Everything else passes through unchanged, and document order is preserved.
 
 ## How to invoke
 

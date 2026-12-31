@@ -1,5 +1,6 @@
 """Sanitize Kubernetes manifests by masking Secret values."""
 
+import json
 import os.path
 from collections import deque
 from collections.abc import Iterator
@@ -26,7 +27,8 @@ def sanitize(data: str, debug: bool = False) -> list[Any]:
     """Mask every Secret value in a manifest, however deep the Secret sits.
 
     The copy of the manifest that ``kubectl apply`` keeps in an annotation holds
-    the same values, so it is masked too.
+    the same values, so it is masked too: always on a Secret, and on any other
+    object when the copy contains a Secret.
     """
     import yaml
 
@@ -35,10 +37,31 @@ def sanitize(data: str, debug: bool = False) -> list[Any]:
     return documents
 
 
-def _mask_secrets(root: Any, debug: bool) -> None:
+def _mask_secrets(root: Any, debug: bool) -> bool:
+    """Mask every Secret under ``root`` and tell whether there was a value to mask."""
+    masked = False
     for mapping, kind in list(_mappings(root)):
-        if kind == "Secret":
-            _mask_secret(mapping, debug)
+        if kind == "Secret" and _mask_secret(mapping, debug):
+            masked = True
+        annotations = _mapping_or_empty(mapping.get("annotations"))
+        if _holds_secret(annotations.get(LAST_APPLIED)):
+            annotations[LAST_APPLIED] = SECRET_MASK
+            masked = True
+    return masked
+
+
+def _holds_secret(copy: Any) -> bool:
+    """Tell whether a last-applied copy has Secret values.
+
+    A copy that cannot be parsed counts as one when it mentions a Secret.
+    """
+    if not isinstance(copy, str):
+        return False
+    try:
+        content = json.loads(copy)
+    except (ValueError, RecursionError):
+        return "Secret" in copy
+    return _mask_secrets(content, debug=False)
 
 
 def _mappings(root: Any) -> Iterator[tuple[dict[Any, Any], Any]]:
@@ -67,15 +90,17 @@ def _mappings(root: Any) -> Iterator[tuple[dict[Any, Any], Any]]:
             pending.extend((child, default_kind) for child in node)
 
 
-def _mask_secret(secret: dict[Any, Any], debug: bool) -> None:
+def _mask_secret(secret: dict[Any, Any], debug: bool) -> bool:
     metadata = _mapping_or_empty(secret.get("metadata"))
     annotations = _mapping_or_empty(metadata.get("annotations"))
-    if LAST_APPLIED in annotations:
+    masked = LAST_APPLIED in annotations
+    if masked:
         annotations[LAST_APPLIED] = SECRET_MASK
     for section in ("data", "stringData"):
         values = secret.get(section)
         if not values:
             continue
+        masked = True
         if isinstance(values, dict):
             masked_keys = list(values)
             values.update(dict.fromkeys(values, SECRET_MASK))
@@ -85,6 +110,7 @@ def _mask_secret(secret: dict[Any, Any], debug: bool) -> None:
         if debug:
             for key in masked_keys:
                 eprint(f"Ocultando key '{key}' do secret '{metadata.get('name', '')}'")
+    return masked
 
 
 def _mapping_or_empty(value: Any) -> dict[Any, Any]:

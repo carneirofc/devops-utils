@@ -1,5 +1,6 @@
 """Tests for the manifest sanitizer and the CLI wrapper."""
 
+import json
 import sys
 
 import pytest
@@ -224,6 +225,71 @@ def test_sanitize_follows_alias_chains_deeper_than_the_recursion_limit():
     links = "".join(f"- &l{i} [*l{i - 1}]\n" for i in range(1, depth))
     [document] = sanitize(f"- &l0 {SECRET}\n{links}")
     assert document[0]["data"] == {"p": SECRET_MASK}
+
+
+def _annotated(kind, copy):
+    return {"kind": kind, "metadata": {"annotations": {LAST_APPLIED: copy}}}
+
+
+SECRET_COPY = {"kind": "Secret", "data": {"p": "LEAKED"}}
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        json.dumps({"kind": "Template", "objects": [SECRET_COPY]}) + "\n",
+        json.dumps({"kind": "List", "items": [SECRET_COPY]}),
+        json.dumps({"kind": "SecretList", "items": [{"stringData": {"p": "LEAKED"}}]}),
+        json.dumps({"kind": "List", "items": [{"kind": "Secret", "data": "LEAKED"}]}),
+        json.dumps([_annotated("Template", json.dumps([SECRET_COPY]))]),
+        json.dumps([_annotated("Secret", json.dumps({"data": {"p": "LEAKED"}}))]),
+        json.dumps([SECRET_COPY])[:-1],
+        "[" * 100_000 + json.dumps(SECRET_COPY),
+    ],
+    ids=[
+        "template",
+        "list",
+        "secret-list",
+        "text-data",
+        "copy-in-copy",
+        "annotated-secret",
+        "cut-off",
+        "too-deep",
+    ],
+)
+def test_sanitize_masks_a_wrapper_copy_that_holds_a_secret(copy):
+    wrapper = _annotated("Template", copy)
+    masked = _annotated("Template", SECRET_MASK)
+    manifest = yaml.dump_all([wrapper, {"object": wrapper}, wrapper["metadata"]])
+    assert sanitize(manifest) == [masked, {"object": masked}, masked["metadata"]]
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        json.dumps({"kind": "ConfigMap", "data": {"color": "blue"}}),
+        json.dumps({"kind": "Role", "ref": {"kind": "Secret", "name": "x"}}),
+        json.dumps([_annotated("Role", json.dumps({"kind": "Role"}))]),
+        "not json",
+        "[" * 100_000,
+        "",
+        None,
+        5,
+    ],
+    ids=[
+        "config-map",
+        "reference",
+        "copy-in-copy",
+        "text",
+        "too-deep",
+        "empty",
+        "null",
+        "number",
+    ],
+)
+def test_sanitize_leaves_a_wrapper_copy_without_secrets_untouched(copy):
+    wrapper = _annotated("Template", copy)
+    assert sanitize(yaml.dump(wrapper)) == [wrapper]
 
 
 def test_cli_sanitize_never_overwrites_its_own_input(tmp_path):

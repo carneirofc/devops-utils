@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Template`, a top-level array, a watch event, a `ManifestWork` or an array
   inside `items`. Only the top of a document and `items` used to be searched, so
   the others came out unmasked.
+- `sanitize` masks the `last-applied-configuration` annotation of any object,
+  such as a `List` or a `Template`, when that copy contains a Secret. It used to
+  be masked on Secrets only.
 
 ### Fixed
 
