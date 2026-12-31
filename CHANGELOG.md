@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `qt` and `all` extras install `PySide6-Essentials` instead of the full
+  `PySide6`, which also brought WebEngine, PDF, 3D and charts that the UI does
+  not use. On Linux x86_64 an install with only the `qt` extra takes about
+  240 MiB instead of 650 MiB.
+
 ## [0.14.3] - 2026-12-31
 
 ### Security

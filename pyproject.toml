@@ -33,11 +33,11 @@ Documentation = "https://carneirofc.github.io/devops-utils/"
 [project.optional-dependencies]
 mcp = ["mcp>=2"]
 tui = ["textual"]
-qt = ["PySide6"]
+qt = ["PySide6-Essentials"]
 azure = ["httpx"]
 agent = []
 docs = ["sphinx>=8.2", "sphinx_rtd_theme", "myst-parser"]
-all = ["mcp>=2", "textual", "PySide6", "httpx"]
+all = ["mcp>=2", "textual", "PySide6-Essentials", "httpx"]
 
 [project.scripts]
 devops-utils = "devops_utils.cli.main:main"

@@ -50,7 +50,7 @@ uv tool install "devops-utils[all]"   # isolated, always on PATH
 | `azure` | `httpx` | `devops-utils azdo …`, the `azdo_*` agent callables |
 | `mcp` | `mcp` | the `devops-utils-mcp` server |
 | `tui` | `textual` | the `devops-utils-tui` TUI |
-| `qt` | `PySide6` | the `devops-utils-qt` desktop UI |
+| `qt` | `PySide6-Essentials` | the `devops-utils-qt` desktop UI |
 | `all` | all of the above | every surface |
 
 For working on devops-utils itself:
