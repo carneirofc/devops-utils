@@ -120,6 +120,34 @@ def test_sanitize_tolerates_empty_documents_and_empty_data():
     ]
 
 
+@pytest.mark.parametrize("section", ["data", "stringData"])
+@pytest.mark.parametrize("value", ["LEAKED", "[LEAKED]", "[{p: LEAKED}]", "7"])
+def test_sanitize_masks_the_whole_value_when_secret_data_is_not_a_mapping(
+    section, value, capsys
+):
+    [secret] = sanitize(f"kind: Secret\n{section}: {value}\n", debug=True)
+    assert secret == {"kind": "Secret", section: SECRET_MASK}
+    assert "LEAKED" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        "text",
+        "[text]",
+        f"{{annotations: {LAST_APPLIED}}}",
+        f"{{annotations: [{LAST_APPLIED}]}}",
+    ],
+)
+def test_sanitize_tolerates_metadata_that_is_not_a_mapping(metadata):
+    [secret] = sanitize(f"kind: Secret\nmetadata: {metadata}\ndata: {{p: LEAKED}}\n")
+    assert secret == {
+        "kind": "Secret",
+        "metadata": yaml.safe_load(metadata),
+        "data": {"p": SECRET_MASK},
+    }
+
+
 def test_cli_sanitize_never_overwrites_its_own_input(tmp_path):
     source = tmp_path / "secret.yml"
     source.write_text("kind: Secret\ndata: {password: c3VwZXI=}\n", encoding="utf-8")

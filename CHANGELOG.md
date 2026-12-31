@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `sanitize` masks the whole `data` or `stringData` of a Secret when it is a
+  string or an array instead of a mapping, and accepts a `metadata` or
+  `annotations` that is not a mapping. It used to crash on all of them.
+
 ## [0.14.1] - 2026-12-31
 
 ### Security

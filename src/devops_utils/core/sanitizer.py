@@ -43,15 +43,31 @@ def _mask_secrets(resource: Any, debug: bool, default_kind: str = "") -> None:
         _mask_secrets(item, debug, item_kind)
     if kind != "Secret":
         return
-    metadata = resource.get("metadata") or {}
-    annotations = metadata.get("annotations") or {}
+    _mask_secret(resource, debug)
+
+
+def _mask_secret(secret: dict[Any, Any], debug: bool) -> None:
+    metadata = _mapping_or_empty(secret.get("metadata"))
+    annotations = _mapping_or_empty(metadata.get("annotations"))
     if LAST_APPLIED in annotations:
         annotations[LAST_APPLIED] = SECRET_MASK
     for section in ("data", "stringData"):
-        for key in resource.get(section) or {}:
-            resource[section][key] = SECRET_MASK
-            if debug:
+        values = secret.get(section)
+        if not values:
+            continue
+        if isinstance(values, dict):
+            masked_keys = list(values)
+            values.update(dict.fromkeys(values, SECRET_MASK))
+        else:
+            masked_keys = [section]
+            secret[section] = SECRET_MASK
+        if debug:
+            for key in masked_keys:
                 eprint(f"Ocultando key '{key}' do secret '{metadata.get('name', '')}'")
+
+
+def _mapping_or_empty(value: Any) -> dict[Any, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def dump_yaml(data, filename: str, force: bool, debug: bool) -> None:
