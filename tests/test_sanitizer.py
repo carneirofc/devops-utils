@@ -4,7 +4,7 @@ import yaml
 from click.testing import CliRunner
 
 from devops_utils.cli.main import cli
-from devops_utils.core.sanitizer import SECRET_MASK, sanitize
+from devops_utils.core.sanitizer import LAST_APPLIED, SECRET_MASK, sanitize
 
 SECRET_MANIFEST = """
 apiVersion: v1
@@ -74,6 +74,41 @@ def test_sanitize_masks_the_last_applied_copy_kept_by_kubectl():
         '\'{"data":{"password":"c3VwZXI="}}\'\n'
         "data: {password: c3VwZXI=}\n"
     )
+
+
+def test_sanitize_masks_secret_list_items_without_their_own_kind():
+    [secret_list] = sanitize(
+        "kind: SecretList\n"
+        "items:\n"
+        "- metadata:\n"
+        "    name: x\n"
+        "    annotations:\n"
+        "      kubectl.kubernetes.io/last-applied-configuration: LEAKED\n"
+        "  data: {p: LEAKED}\n"
+        "  stringData: {p: LEAKED}\n"
+    )
+    assert secret_list["items"] == [
+        {
+            "metadata": {"name": "x", "annotations": {LAST_APPLIED: SECRET_MASK}},
+            "data": {"p": SECRET_MASK},
+            "stringData": {"p": SECRET_MASK},
+        }
+    ]
+
+
+def test_sanitize_leaves_other_list_items_untouched():
+    manifest = (
+        "kind: List\n"
+        "items:\n"
+        "- kind: ConfigMap\n"
+        "  data: {color: blue}\n"
+        "- data: {color: blue}\n"
+        "---\n"
+        "kind: ConfigMapList\n"
+        "items:\n"
+        "- data: {color: blue}\n"
+    )
+    assert sanitize(manifest) == list(yaml.safe_load_all(manifest))
 
 
 def test_sanitize_tolerates_empty_documents_and_empty_data():

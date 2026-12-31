@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `sanitize` also masks the items of a `kind: SecretList` that omit their own
+  `kind`, the shape the raw Kubernetes API returns. They used to come out
+  unmasked.
+
 ## [0.14.0] - 2026-12-31
 
 ### Security

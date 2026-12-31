@@ -34,12 +34,14 @@ def sanitize(data: str, debug: bool = False) -> list[Any]:
     return documents
 
 
-def _mask_secrets(resource: Any, debug: bool) -> None:
+def _mask_secrets(resource: Any, debug: bool, default_kind: str = "") -> None:
     if not isinstance(resource, dict):
         return
+    kind = resource.get("kind") or default_kind
+    item_kind = "Secret" if kind == "SecretList" else ""
     for item in resource.get("items") or []:
-        _mask_secrets(item, debug)
-    if resource.get("kind") != "Secret":
+        _mask_secrets(item, debug, item_kind)
+    if kind != "Secret":
         return
     metadata = resource.get("metadata") or {}
     annotations = metadata.get("annotations") or {}
