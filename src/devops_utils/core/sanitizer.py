@@ -1,6 +1,8 @@
 """Sanitize Kubernetes manifests by masking Secret values."""
 
 import os.path
+from collections import deque
+from collections.abc import Iterator
 from typing import Any
 
 from devops_utils.core.io import eprint, input_confirm
@@ -21,7 +23,7 @@ def load_file(filename: str, debug: bool = False) -> str:
 
 
 def sanitize(data: str, debug: bool = False) -> list[Any]:
-    """Mask every Secret value in a manifest, also for Secrets inside a ``List``.
+    """Mask every Secret value in a manifest, however deep the Secret sits.
 
     The copy of the manifest that ``kubectl apply`` keeps in an annotation holds
     the same values, so it is masked too.
@@ -29,21 +31,40 @@ def sanitize(data: str, debug: bool = False) -> list[Any]:
     import yaml
 
     documents = list(yaml.safe_load_all(data))
-    for document in documents:
-        _mask_secrets(document, debug)
+    _mask_secrets(documents, debug)
     return documents
 
 
-def _mask_secrets(resource: Any, debug: bool, default_kind: str = "") -> None:
-    if not isinstance(resource, dict):
-        return
-    kind = resource.get("kind") or default_kind
-    item_kind = "Secret" if kind == "SecretList" else ""
-    for item in resource.get("items") or []:
-        _mask_secrets(item, debug, item_kind)
-    if kind != "Secret":
-        return
-    _mask_secret(resource, debug)
+def _mask_secrets(root: Any, debug: bool) -> None:
+    for mapping, kind in list(_mappings(root)):
+        if kind == "Secret":
+            _mask_secret(mapping, debug)
+
+
+def _mappings(root: Any) -> Iterator[tuple[dict[Any, Any], Any]]:
+    """Yield every mapping under ``root`` with its kind.
+
+    A node is visited once per default kind, so aliases may be shared or cyclic,
+    and an object is still seen as a Secret when only one of its parents is a
+    ``SecretList``.
+    """
+    pending = deque([(root, "")])
+    visited: set[tuple[int, str]] = set()
+    while pending:
+        node, default_kind = pending.popleft()
+        if not isinstance(node, (dict, list, tuple)):
+            continue
+        if (id(node), default_kind) in visited:
+            continue
+        visited.add((id(node), default_kind))
+        if isinstance(node, dict):
+            kind = node.get("kind") or default_kind
+            yield node, kind
+            for key, child in node.items():
+                is_secret_item = kind == "SecretList" and key == "items"
+                pending.append((child, "Secret" if is_secret_item else ""))
+        else:
+            pending.extend((child, default_kind) for child in node)
 
 
 def _mask_secret(secret: dict[Any, Any], debug: bool) -> None:

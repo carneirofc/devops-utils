@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `sanitize` masks a Secret at any depth of the document: in the `objects` of a
+  `Template`, a top-level array, a watch event, a `ManifestWork` or an array
+  inside `items`. Only the top of a document and `items` used to be searched, so
+  the others came out unmasked.
+
 ### Fixed
 
 - `sanitize` masks the whole `data` or `stringData` of a Secret when it is a

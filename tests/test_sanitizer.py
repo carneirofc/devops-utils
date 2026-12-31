@@ -1,5 +1,7 @@
 """Tests for the manifest sanitizer and the CLI wrapper."""
 
+import sys
+
 import pytest
 import yaml
 from click.testing import CliRunner
@@ -146,6 +148,82 @@ def test_sanitize_tolerates_metadata_that_is_not_a_mapping(metadata):
         "metadata": yaml.safe_load(metadata),
         "data": {"p": SECRET_MASK},
     }
+
+
+SECRET = "{kind: Secret, data: {p: LEAKED}, stringData: {p: LEAKED}}"
+KINDLESS = "{data: {p: LEAKED}, stringData: {p: LEAKED}}"
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        f"{{kind: Template, objects: [{SECRET}]}}",
+        f"[{SECRET}]",
+        f"{{type: ADDED, object: {SECRET}}}",
+        f"{{kind: ManifestWork, spec: {{workload: {{manifests: [{SECRET}]}}}}}}",
+        f"{{kind: List, items: [[{SECRET}]]}}",
+        f"{{kind: List, items: {{first: {SECRET}}}}}",
+        f"{{kind: Secret, metadata: {{owner: {SECRET}}}}}",
+        f"{{type: ADDED, object: {{kind: SecretList, items: [{KINDLESS}]}}}}",
+        f"[{{kind: SecretList, items: [[{KINDLESS}]]}}]",
+        f"{{kind: SecretList, items: {KINDLESS}}}",
+        f"!!pairs [first: {SECRET}]",
+    ],
+)
+def test_sanitize_masks_secrets_at_any_depth(manifest):
+    masked = manifest.replace("LEAKED", f'"{SECRET_MASK}"')
+    assert sanitize(manifest) == [yaml.safe_load(masked)]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "{kind: Role, spec: {ref: {kind: Secret, name: x}}}",
+        "[{kind: Secret, name: x}, {kind: ConfigMap, data: {color: blue}}]",
+        "{kind: Template, objects: [{data: {color: blue}}]}",
+        "{kind: SecretList, items: [{kind: ConfigMap, data: {color: blue}}]}",
+        "{kind: SecretList, extra: [{data: {color: blue}}]}",
+        "{kind: ConfigMap, items: 5}",
+    ],
+)
+def test_sanitize_leaves_everything_but_secrets_untouched(manifest):
+    assert sanitize(manifest) == [yaml.safe_load(manifest)]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        f"plain: &x {KINDLESS}\nlist: {{kind: SecretList, items: [*x]}}\n",
+        f"list: {{kind: SecretList, items: [&x {KINDLESS}]}}\nplain: *x\n",
+        f"plain: &x [{KINDLESS}]\nlist: {{kind: SecretList, items: *x}}\n",
+    ],
+)
+def test_sanitize_masks_an_object_shared_with_a_secret_list(manifest):
+    assert "LEAKED" not in yaml.dump_all(sanitize(manifest))
+
+
+def test_sanitize_masks_secrets_inside_alias_cycles():
+    [document] = sanitize(
+        f"a: &x {{b: *x, c: &y [*y, *x, {SECRET}]}}\n"
+        "s: &s {kind: Secret, metadata: *s, data: {p: LEAKED}}\n"
+        "l: &l {kind: SecretList, items: [*l], data: {color: blue}}\n"
+    )
+    assert document["a"]["b"] is document["a"]
+    assert document["l"]["data"] == {"color": "blue"}
+    assert "LEAKED" not in yaml.dump(document)
+
+
+def test_sanitize_visits_shared_aliases_once():
+    levels = "".join(f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 60))
+    [document] = sanitize(f"l0: &l0 {SECRET}\n{levels}")
+    assert document["l0"]["data"] == {"p": SECRET_MASK}
+
+
+def test_sanitize_follows_alias_chains_deeper_than_the_recursion_limit():
+    depth = sys.getrecursionlimit() * 2
+    links = "".join(f"- &l{i} [*l{i - 1}]\n" for i in range(1, depth))
+    [document] = sanitize(f"- &l0 {SECRET}\n{links}")
+    assert document[0]["data"] == {"p": SECRET_MASK}
 
 
 def test_cli_sanitize_never_overwrites_its_own_input(tmp_path):

@@ -10,9 +10,11 @@ shared, logged, or committed without exposing secret material.
 
 ## What it does
 
-For every document whose `kind` is `Secret`, all values under `data` and
-`stringData` are replaced with the mask `***secret_hidden**`. Non-Secret documents
-pass through unchanged, and document order is preserved.
+For every object whose `kind` is `Secret`, at any depth of a document (inside a
+`List`, a `Template`, an array), all values under `data` and `stringData` are
+replaced with the mask `***secret_hidden**`. Items of a `SecretList` count as
+Secrets also without their own `kind`. Everything else passes through unchanged,
+and document order is preserved.
 
 ## How to invoke
 
@@ -57,8 +59,8 @@ stringData:
 type: Opaque
 ```
 
-A `ConfigMap` or other non-`Secret` document in the same file stream passes
-through byte-for-byte unchanged.
+The content of a `ConfigMap` or any other non-`Secret` object in the same file
+stream is unchanged.
 
 ## Notes
 

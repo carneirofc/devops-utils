@@ -52,8 +52,11 @@ metadata:
   name: api-config
 ```
 
-The `ConfigMap` passes through untouched — only `kind: Secret` documents are
-masked, also when they sit inside a `kind: List`. The copy of the manifest that
+The `ConfigMap` passes through untouched — only `kind: Secret` objects are
+masked, at any depth: in a `List`, the `objects` of a `Template`, a top-level
+array or a watch event. Items of a `SecretList` count as Secrets also without
+their own `kind`. A `data` or `stringData` that is not a mapping is masked as a
+whole. The copy of the manifest that
 `kubectl apply` stores in the `last-applied-configuration` annotation of a Secret
 is masked too.
 
