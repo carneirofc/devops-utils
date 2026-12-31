@@ -1,6 +1,6 @@
 ---
 name: sanitize-manifest
-description: Masks the values of Kubernetes Secret data/stringData in YAML manifests via devops-utils sanitize (CLI, MCP, or Python). Use before sharing, pasting into chat, attaching to a work item, or committing Kubernetes YAML that may contain Secrets.
+description: Masks the values of Kubernetes Secret data/stringData and annotations in YAML manifests via devops-utils sanitize (CLI, MCP, or Python). Use before sharing, pasting into chat, attaching to a work item, or committing Kubernetes YAML that may contain Secrets.
 ---
 
 # Sanitize Kubernetes manifest
@@ -13,9 +13,22 @@ shared, logged, or committed without exposing secret material.
 For every object whose `kind` is `Secret`, at any depth of a document (inside a
 `List`, a `Template`, an array), all values under `data` and `stringData` are
 replaced with the mask `***secret_hidden**`. Items of a `SecretList` count as
-Secrets also without their own `kind`. The `last-applied-configuration` annotation
-is masked on every Secret, and on any other object when it contains a Secret.
-Everything else passes through unchanged, and document order is preserved.
+Secrets also without their own `kind`.
+
+Every annotation on a Secret is masked too, even a harmless one, because tools keep
+copies of the Secret there. Keys stay visible. Only these keep their value:
+
+- `kubernetes.io/`: `service-account.name`, `service-account.uid`
+- `meta.helm.sh/`: `release-name`, `release-namespace`
+- `helm.sh/`: `hook`, `hook-weight`, `hook-delete-policy`, `resource-policy`
+- `argocd.argoproj.io/`: `sync-wave`, `sync-options`, `compare-options`, `hook`,
+  `hook-delete-policy`, `tracking-id`
+- `cert-manager.io/`: `certificate-name`, `common-name`, `alt-names`, `ip-sans`,
+  `issuer-name`, `issuer-kind`, `issuer-group`
+
+On any other object, only the `last-applied-configuration` annotation is masked, when
+it contains a Secret. Everything else passes through unchanged, and document order is
+preserved.
 
 ## How to invoke
 

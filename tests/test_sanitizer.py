@@ -138,17 +138,125 @@ def test_sanitize_masks_the_whole_value_when_secret_data_is_not_a_mapping(
     [
         "text",
         "[text]",
-        f"{{annotations: {LAST_APPLIED}}}",
-        f"{{annotations: [{LAST_APPLIED}]}}",
+        "{annotations: }",
+        "{annotations: {}}",
+        "{annotations: []}",
+        "{annotations: ''}",
+        "{name: x}",
     ],
 )
-def test_sanitize_tolerates_metadata_that_is_not_a_mapping(metadata):
+def test_sanitize_leaves_metadata_without_annotations_untouched(metadata):
     [secret] = sanitize(f"kind: Secret\nmetadata: {metadata}\ndata: {{p: LEAKED}}\n")
     assert secret == {
         "kind": "Secret",
         "metadata": yaml.safe_load(metadata),
         "data": {"p": SECRET_MASK},
     }
+
+
+SAFE_KEYS = [
+    "kubernetes.io/service-account.name",
+    "kubernetes.io/service-account.uid",
+    "meta.helm.sh/release-name",
+    "meta.helm.sh/release-namespace",
+    "helm.sh/hook",
+    "helm.sh/hook-weight",
+    "helm.sh/hook-delete-policy",
+    "helm.sh/resource-policy",
+    "argocd.argoproj.io/sync-wave",
+    "argocd.argoproj.io/sync-options",
+    "argocd.argoproj.io/compare-options",
+    "argocd.argoproj.io/hook",
+    "argocd.argoproj.io/hook-delete-policy",
+    "argocd.argoproj.io/tracking-id",
+    "cert-manager.io/certificate-name",
+    "cert-manager.io/common-name",
+    "cert-manager.io/alt-names",
+    "cert-manager.io/ip-sans",
+    "cert-manager.io/issuer-name",
+    "cert-manager.io/issuer-kind",
+    "cert-manager.io/issuer-group",
+]
+
+
+def _secret_annotated(annotations):
+    return {"kind": "Secret", "metadata": {"name": "x", "annotations": annotations}}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        LAST_APPLIED,
+        "kapp.k14s.io/original",
+        "description",
+        "cert-manager.io/uri-sans",
+        "helm.sh/hook-unknown",
+        "helm.sh/Hook",
+        "helm.sh",
+        7,
+    ],
+)
+@pytest.mark.parametrize("value", ["LEAKED", ["LEAKED"], {"p": "LEAKED"}, 7])
+def test_sanitize_masks_every_unknown_annotation_of_a_secret(key, value):
+    manifest = yaml.dump(_secret_annotated({key: value, "helm.sh/hook": "test"}))
+    assert sanitize(manifest) == [
+        _secret_annotated({key: SECRET_MASK, "helm.sh/hook": "test"})
+    ]
+
+
+@pytest.mark.parametrize("key", SAFE_KEYS)
+def test_sanitize_keeps_the_scalar_value_of_a_safe_annotation(key):
+    secrets = [_secret_annotated({key: value}) for value in ("text", 5, True, None)]
+    assert sanitize(yaml.dump_all(secrets)) == secrets
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["{p: LEAKED}", "[LEAKED]", "!!set {LEAKED}", "!!pairs [p: LEAKED]", "{}", "[]"],
+)
+def test_sanitize_masks_a_safe_annotation_that_is_not_a_scalar(value):
+    [secret] = sanitize(
+        f"{{kind: Secret, metadata: {{annotations: {{helm.sh/hook: {value}}}}}}}"
+    )
+    assert secret["metadata"]["annotations"] == {"helm.sh/hook": SECRET_MASK}
+
+
+@pytest.mark.parametrize("value", ["LEAKED", ["LEAKED"], [{"p": "LEAKED"}], 7])
+def test_sanitize_masks_the_whole_annotations_when_they_are_not_a_mapping(value):
+    manifest = yaml.dump(_secret_annotated(value))
+    assert sanitize(manifest) == [_secret_annotated(SECRET_MASK)]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "{kind: SecretList, items: [{metadata: {annotations: {tool/copy: LEAKED}}}]}",
+        "{kind: SecretList, items: [{metadata: {annotations: LEAKED}}]}",
+        "[{object: {kind: Secret, metadata: {annotations: {tool/copy: LEAKED}}}}]",
+    ],
+)
+def test_sanitize_masks_the_annotations_of_secrets_at_any_depth(manifest):
+    masked = manifest.replace("LEAKED", f'"{SECRET_MASK}"')
+    assert sanitize(manifest) == [yaml.safe_load(masked)]
+
+
+def test_sanitize_leaves_the_annotations_of_other_objects_untouched():
+    annotations = {"kapp.k14s.io/original": "text", "helm.sh/hook": ["test"]}
+    documents = [
+        {"kind": kind, "metadata": {"annotations": value}}
+        for kind in ("ConfigMap", "SecretList")
+        for value in (annotations, "text", ["text"])
+    ]
+    assert sanitize(yaml.dump_all(documents)) == documents
+
+
+def test_sanitize_reports_masked_annotation_keys_without_their_values(capsys):
+    annotations = {"tool/copy": "LEAKED", "helm.sh/hook": "test"}
+    sanitize(yaml.dump(_secret_annotated(annotations)), debug=True)
+    report = capsys.readouterr().err
+    assert "'tool/copy'" in report
+    assert "helm.sh/hook" not in report
+    assert "LEAKED" not in report
 
 
 SECRET = "{kind: Secret, data: {p: LEAKED}, stringData: {p: LEAKED}}"
@@ -243,6 +351,7 @@ SECRET_COPY = {"kind": "Secret", "data": {"p": "LEAKED"}}
         json.dumps({"kind": "List", "items": [{"kind": "Secret", "data": "LEAKED"}]}),
         json.dumps([_annotated("Template", json.dumps([SECRET_COPY]))]),
         json.dumps([_annotated("Secret", json.dumps({"data": {"p": "LEAKED"}}))]),
+        json.dumps([_secret_annotated({"kapp.k14s.io/original": "LEAKED"})]),
         json.dumps([SECRET_COPY])[:-1],
         "[" * 100_000 + json.dumps(SECRET_COPY),
     ],
@@ -253,6 +362,7 @@ SECRET_COPY = {"kind": "Secret", "data": {"p": "LEAKED"}}
         "text-data",
         "copy-in-copy",
         "annotated-secret",
+        "secret-with-a-tool-copy",
         "cut-off",
         "too-deep",
     ],
@@ -270,6 +380,7 @@ def test_sanitize_masks_a_wrapper_copy_that_holds_a_secret(copy):
         json.dumps({"kind": "ConfigMap", "data": {"color": "blue"}}),
         json.dumps({"kind": "Role", "ref": {"kind": "Secret", "name": "x"}}),
         json.dumps([_annotated("Role", json.dumps({"kind": "Role"}))]),
+        json.dumps([_secret_annotated({"helm.sh/hook": "test"})]),
         "not json",
         "[" * 100_000,
         "",
@@ -280,6 +391,7 @@ def test_sanitize_masks_a_wrapper_copy_that_holds_a_secret(copy):
         "config-map",
         "reference",
         "copy-in-copy",
+        "safe-annotation",
         "text",
         "too-deep",
         "empty",

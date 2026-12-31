@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `sanitize` masks every annotation on a Secret, except a short list of known safe
+  keys from Kubernetes, Helm, Argo CD and cert-manager. Only the copy kept by
+  `kubectl apply` used to be masked, so the copies of other tools, such as
+  `kapp.k14s.io/original`, came out in clear text. Harmless annotations, such as a
+  description, are now hidden too; their keys stay visible.
+- `sanitize` masks the whole `annotations` of a Secret when it is a string or an
+  array instead of a mapping.
+
 ## [0.14.2] - 2026-12-31
 
 ### Security

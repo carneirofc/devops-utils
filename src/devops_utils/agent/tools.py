@@ -20,7 +20,8 @@ def sanitize_manifest(manifest: str) -> str:
         manifest: One or more Kubernetes YAML documents as a string.
 
     Returns:
-        The manifest with every Secret's ``data``/``stringData`` values masked.
+        The manifest with every Secret's ``data``/``stringData`` values masked, and
+        its annotations too, except a short list of known safe ones.
     """
     import yaml
 

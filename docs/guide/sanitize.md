@@ -1,10 +1,10 @@
 # Sanitize Kubernetes manifests
 
 `devops-utils sanitize` reads a Kubernetes YAML file and replaces the values of
-every `Secret`'s `data` / `stringData` keys with `***secret_hidden**`. Key names,
-document order, and every other resource in the file are left untouched, so the
-result still reads like the manifest you started from — it just can't leak a
-credential.
+every `Secret`'s `data` / `stringData` keys with `***secret_hidden**`, and those of
+its annotations except the few known safe ones listed below. Key names, document
+order, and nearly everything else in the file are left untouched, so the result
+still reads like the manifest you started from.
 
 No extra is required: `pip install devops-utils` is enough.
 
@@ -58,10 +58,30 @@ array or a watch event. Items of a `SecretList` count as Secrets also without
 their own `kind`. A `data` or `stringData` that is not a mapping is masked as a
 whole.
 
-The copy of the manifest that `kubectl apply` stores in the
-`last-applied-configuration` annotation of a Secret is masked too. On any other
-object, such as a `List`, that copy is masked when it contains a Secret, or when
-it cannot be parsed and mentions one.
+### Annotations on a Secret
+
+Tools such as `kubectl` and `kapp` keep a copy of the whole Secret in an
+annotation. So every annotation on a Secret is hidden, even a harmless one such as
+a description, unless its key is exactly one of these:
+
+| Set by | Annotations that keep their value |
+| --- | --- |
+| Kubernetes | `kubernetes.io/service-account.name`, `kubernetes.io/service-account.uid` |
+| Helm | `meta.helm.sh/release-name`, `meta.helm.sh/release-namespace`, `helm.sh/hook`, `helm.sh/hook-weight`, `helm.sh/hook-delete-policy`, `helm.sh/resource-policy` |
+| Argo CD | `argocd.argoproj.io/sync-wave`, `argocd.argoproj.io/sync-options`, `argocd.argoproj.io/compare-options`, `argocd.argoproj.io/hook`, `argocd.argoproj.io/hook-delete-policy`, `argocd.argoproj.io/tracking-id` |
+| cert-manager | `cert-manager.io/certificate-name`, `cert-manager.io/common-name`, `cert-manager.io/alt-names`, `cert-manager.io/ip-sans`, `cert-manager.io/issuer-name`, `cert-manager.io/issuer-kind`, `cert-manager.io/issuer-group` |
+
+The keys of hidden annotations stay visible. A mapping or an array under a safe key
+is hidden too, and `annotations` that are not a mapping are masked as a whole.
+
+`cert-manager.io/uri-sans` is hidden because a URI can carry a password or a token.
+
+### Annotations on other objects
+
+On any other object, such as a `List`, only the copy that `kubectl apply` stores in
+the `last-applied-configuration` annotation is masked: when it contains a Secret, or
+when it cannot be parsed and mentions one. Copies that other tools keep there are
+not masked, so check them before you share the output.
 
 ## Use cases
 

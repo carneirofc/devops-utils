@@ -11,6 +11,31 @@ from devops_utils.core.io import eprint, input_confirm
 # Mask placeholder written into sanitized output, not a real credential.
 SECRET_MASK = "***secret_hidden**"  # nosec B105
 LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
+SAFE_ANNOTATIONS = frozenset(
+    {
+        "kubernetes.io/service-account.name",
+        "kubernetes.io/service-account.uid",
+        "meta.helm.sh/release-name",
+        "meta.helm.sh/release-namespace",
+        "helm.sh/hook",
+        "helm.sh/hook-weight",
+        "helm.sh/hook-delete-policy",
+        "helm.sh/resource-policy",
+        "argocd.argoproj.io/sync-wave",
+        "argocd.argoproj.io/sync-options",
+        "argocd.argoproj.io/compare-options",
+        "argocd.argoproj.io/hook",
+        "argocd.argoproj.io/hook-delete-policy",
+        "argocd.argoproj.io/tracking-id",
+        "cert-manager.io/certificate-name",
+        "cert-manager.io/common-name",
+        "cert-manager.io/alt-names",
+        "cert-manager.io/ip-sans",
+        "cert-manager.io/issuer-name",
+        "cert-manager.io/issuer-kind",
+        "cert-manager.io/issuer-group",
+    }
+)
 
 
 def load_file(filename: str, debug: bool = False) -> str:
@@ -26,9 +51,9 @@ def load_file(filename: str, debug: bool = False) -> str:
 def sanitize(data: str, debug: bool = False) -> list[Any]:
     """Mask every Secret value in a manifest, however deep the Secret sits.
 
-    The copy of the manifest that ``kubectl apply`` keeps in an annotation holds
-    the same values, so it is masked too: always on a Secret, and on any other
-    object when the copy contains a Secret.
+    Tools keep copies of a Secret in its annotations, so those are masked too,
+    except the scalar values of ``SAFE_ANNOTATIONS``. On any other object only the
+    copy kept by ``kubectl apply`` is masked, when it contains a Secret.
     """
     import yaml
 
@@ -92,25 +117,37 @@ def _mappings(root: Any) -> Iterator[tuple[dict[Any, Any], Any]]:
 
 def _mask_secret(secret: dict[Any, Any], debug: bool) -> bool:
     metadata = _mapping_or_empty(secret.get("metadata"))
-    annotations = _mapping_or_empty(metadata.get("annotations"))
-    masked = LAST_APPLIED in annotations
-    if masked:
-        annotations[LAST_APPLIED] = SECRET_MASK
-    for section in ("data", "stringData"):
-        values = secret.get(section)
-        if not values:
-            continue
-        masked = True
-        if isinstance(values, dict):
-            masked_keys = list(values)
-            values.update(dict.fromkeys(values, SECRET_MASK))
-        else:
-            masked_keys = [section]
-            secret[section] = SECRET_MASK
-        if debug:
-            for key in masked_keys:
-                eprint(f"Ocultando key '{key}' do secret '{metadata.get('name', '')}'")
-    return masked
+    masked_keys = [
+        *_mask_section(metadata, "annotations", SAFE_ANNOTATIONS),
+        *_mask_section(secret, "data"),
+        *_mask_section(secret, "stringData"),
+    ]
+    if debug:
+        for key in masked_keys:
+            eprint(f"Ocultando key '{key}' do secret '{metadata.get('name', '')}'")
+    return bool(masked_keys)
+
+
+def _mask_section(
+    parent: dict[Any, Any], section: str, safe_keys: frozenset[str] = frozenset()
+) -> list[Any]:
+    """Mask the values of a section and return the keys that were masked.
+
+    A section that is not a mapping is masked as a whole.
+    """
+    values = parent.get(section)
+    if not values:
+        return []
+    if not isinstance(values, dict):
+        parent[section] = SECRET_MASK
+        return [section]
+    masked_keys = [
+        key
+        for key, value in values.items()
+        if key not in safe_keys or isinstance(value, (dict, list, tuple, set))
+    ]
+    values.update(dict.fromkeys(masked_keys, SECRET_MASK))
+    return masked_keys
 
 
 def _mapping_or_empty(value: Any) -> dict[Any, Any]:
