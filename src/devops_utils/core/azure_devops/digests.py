@@ -80,7 +80,7 @@ def digest_build_failure(
         build_id = int(newest[0]["id"])
 
     key = ("build-failure", project, build_id)
-    known = client.session.recall(key)
+    known: tuple[dict[str, Any], dict[str, Any]] | None = client.session.recall(key)
     if known:
         build = get_build(client, project, build_id)
         if build == known[0]:

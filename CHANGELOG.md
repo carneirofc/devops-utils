@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PySide6`, which also brought WebEngine, PDF, 3D and charts that the UI does
   not use. On Linux x86_64 an install with only the `qt` extra takes about
   240 MiB instead of 650 MiB.
+- The lock moved to mcp 2.4, httpx 0.29, pydantic 2.14, cryptography 51,
+  PySide6 6.12, mypy 2.5, ruff 0.17.8 and current transitive releases, with the
+  ruff and mypy pre-commit hooks to match. This changes the development
+  environment only, not what the package requires.
 
 ## [0.14.3] - 2026-12-31
 
